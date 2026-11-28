@@ -16,7 +16,7 @@ router = APIRouter(prefix="/alerts", tags=["Alerts"])
 security = HTTPBearer(auto_error=False)
 
 def get_current_user_from_auth(auth: Optional[HTTPAuthorizationCredentials], db: Session) -> Optional[User]:
-    if not auth or not auth.credentials:
+    if not auth or not hasattr(auth, "credentials") or not auth.credentials:
         return None
     try:
         payload = decode_access_token(auth.credentials)
@@ -58,9 +58,10 @@ def get_alerts(
         zone_names = [z.name for z in db.query(ZoneModel).filter(ZoneModel.event_id == target_event_id).all()]
         zone_codes = [z.code for z in db.query(ZoneModel).filter(ZoneModel.event_id == target_event_id).all() if z.code]
         all_refs = set(cam_names + cam_ids + zone_names + zone_codes)
-        if not all_refs:
-            return []
-        query = query.filter((AlertModel.camera.in_(all_refs)) | (AlertModel.zone.in_(all_refs)))
+        event_filter = (AlertModel.event_id == target_event_id)
+        if all_refs:
+            event_filter = event_filter | (AlertModel.camera.in_(all_refs)) | (AlertModel.zone.in_(all_refs))
+        query = query.filter(event_filter)
     if camera_id:
         query = query.filter((AlertModel.id == camera_id) | (AlertModel.camera == camera_id))
     return query.order_by(AlertModel.resolved.asc(), AlertModel.id.desc()).all()

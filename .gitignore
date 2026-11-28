@@ -69,3 +69,7 @@ backend/yolov8n.torchscript
 __pycache__/
 .pytest_cache/
 coverage/
+# Generated runtime files
+backend/app/uploads/videos/*
+backend/uploads/maps/*
+backend/uploads/camera_ingestion.lock

@@ -20,6 +20,12 @@ import { EmergencyDashboard } from './pages/EmergencyDashboard';
 import { SettingsPage } from './pages/SettingsPage';
 import { StaffCommunication } from './pages/StaffCommunication';
 import { VenueArchitecture } from './pages/VenueArchitecture';
+import { ProfilePage } from './pages/ProfilePage';
+import { MyEventPage } from './pages/MyEventPage';
+import { AccountSettingsPage } from './pages/AccountSettingsPage';
+import { ManagePersonnelPage } from './pages/ManagePersonnelPage';
+import { HeatmapPage } from './pages/HeatmapPage';
+import { LandingPage } from './pages/LandingPage';
 import { AnimatePresence, motion } from 'framer-motion';
 
 const AppContent: React.FC = () => {
@@ -29,13 +35,32 @@ const AppContent: React.FC = () => {
 
   const isLoginPage = location.pathname === '/login';
   const isRegisterPage = location.pathname === '/register';
+  const isLandingPage = location.pathname === '/' || location.pathname === '/landing' || location.pathname === '/home';
 
-  // 1. Unauthenticated users -> strictly Login or Register
-  if (!token && !isLoginPage && !isRegisterPage) {
+  // 1. Unauthenticated users -> strictly allow public pages (Landing, Login, Register), otherwise redirect to /login
+  if (!token && !isLoginPage && !isRegisterPage && !isLandingPage) {
     return <Navigate to="/login" replace />;
   }
 
-  // 2. Loading state: avoid redirect loops and premature navigation
+  // 2. Render Public Pages in Public Layout (No Sidebar, No Topbar)
+  if (isLandingPage) {
+    return <LandingPage />;
+  }
+
+  if (isLoginPage || isRegisterPage) {
+    if (token) {
+      return <Navigate to="/dashboard" replace />;
+    }
+    return (
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
+  // 3. Loading state: avoid premature navigation during authenticated sync
   if (token && isOnboardingLoading) {
     return (
       <div className="min-h-screen bg-[#060913] flex flex-col items-center justify-center space-y-4 font-mono text-cyan-400 select-none">
@@ -52,7 +77,7 @@ const AppContent: React.FC = () => {
     );
   }
 
-  // 3. Conditional Onboarding Redirect Logic (Table in Spec):
+  // 4. Conditional Onboarding Redirect Logic (Table in Spec):
   // | Manager status | Destination |
   // | Not authenticated | Login |
   // | Authenticated, no event configured | Event Setup |
@@ -71,49 +96,42 @@ const AppContent: React.FC = () => {
         return <Navigate to="/camera-setup" replace />;
       }
     }
-    // Condition C: Setup complete -> redirect away from login, register, or setup if entered directly
+    // Condition C: Setup complete -> redirect away from setup if entered directly
     else {
-      if (isLoginPage || isRegisterPage || location.pathname === '/event-setup') {
+      if (location.pathname === '/event-setup') {
         return <Navigate to="/dashboard" replace />;
       }
     }
   }
 
-  if (isLoginPage || isRegisterPage) {
-    return (
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
-    );
-  }
-
   const isLightTheme = settings.theme === 'light';
+  const contrastClass = settings.highContrast ? 'high-contrast' : '';
+  const fontClass = settings.fontSize === 'sm' ? 'font-scale-sm' : settings.fontSize === 'lg' ? 'font-scale-lg' : '';
+  const motionClass = settings.reducedMotion ? 'reduced-motion' : '';
 
   return (
-    <div className={`min-h-screen flex relative transition-colors duration-300 ${
+    <div className={`h-screen w-screen overflow-hidden flex relative transition-colors duration-300 ${
       isLightTheme 
-        ? 'bg-slate-100 text-slate-900' 
+        ? 'light bg-slate-100 text-slate-900' 
         : emergencyState.isTriggered 
           ? 'bg-[#120406] text-white' 
           : 'bg-[#0A0E1A] text-white'
-    }`}>
+    } ${contrastClass} ${fontClass} ${motionClass}`}>
       {/* Dynamic Background Mesh Grid */}
       <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.015)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.015)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none z-0" />
 
-      {/* Collapsible Sidebar */}
+      {/* Collapsible Sidebar (Stationary left anchor) */}
       <Sidebar collapsed={sidebarCollapsed} setCollapsed={setSidebarCollapsed} />
 
-      {/* Main Core Layout Shell */}
+      {/* Main Core Layout Shell (Independently scrollable) */}
       <div 
-        className={`flex-1 flex flex-col min-w-0 transition-all duration-300 min-h-screen relative z-10
-          ${sidebarCollapsed ? 'pl-20' : 'pl-64'}`}
+        className={`flex-1 flex flex-col min-w-0 transition-all duration-300 h-screen overflow-y-auto overflow-x-hidden relative z-10
+          ${sidebarCollapsed ? 'pl-20' : 'pl-[270px]'}`}
       >
         <Topbar />
         
         {/* Animated Page Transitions wrapper */}
-        <main className="flex-1 p-6 overflow-y-auto max-w-[1600px] mx-auto w-full">
+        <main className="flex-1 p-6 max-w-[1600px] mx-auto w-full">
           <AnimatePresence mode="wait">
             <motion.div
               key={location.pathname}
@@ -127,6 +145,16 @@ const AppContent: React.FC = () => {
                 {/* Onboarding Dedicated Pages */}
                 <Route path="/event-setup" element={<EventSetup />} />
                 <Route path="/camera-setup" element={<CameraSetup />} />
+
+                {/* Profile, Event & Account Routes */}
+                <Route path="/profile" element={<ProfilePage />} />
+                <Route path="/my-event" element={<MyEventPage />} />
+                <Route path="/events" element={<MyEventPage />} />
+                <Route path="/manage-personnel" element={<ManagePersonnelPage />} />
+                <Route path="/personnel" element={<ManagePersonnelPage />} />
+                <Route path="/account-settings" element={<AccountSettingsPage />} />
+                <Route path="/settings/account" element={<AccountSettingsPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
 
                 {/* Surveillance & Command Routes */}
                 <Route path="/dashboard" element={<Dashboard />} />
@@ -144,22 +172,21 @@ const AppContent: React.FC = () => {
                 <Route path="/alerts" element={<AlertsPage />} />
                 <Route path="/reports" element={<ReportsPage />} />
                 <Route path="/emergency" element={<EmergencyDashboard />} />
-                <Route path="/settings" element={<SettingsPage />} />
 
                 {/* Academic Research & Mathematical Benchmark Routes */}
                 <Route path="/research-analytics" element={<ResearchAnalytics />} />
                 <Route path="/research-fca" element={<ResearchAnalytics />} />
 
-                {/* Graceful redirects for removed features */}
-                <Route path="/events" element={<Navigate to="/dashboard" replace />} />
+                {/* Graceful redirects for legacy URLs */}
+                <Route path="/heatmap" element={<HeatmapPage />} />
+                <Route path="/heatmaps" element={<Navigate to="/heatmap" replace />} />
                 <Route path="/manual-analysis" element={<Navigate to="/dashboard" replace />} />
                 <Route path="/offline-ai" element={<Navigate to="/dashboard" replace />} />
-                <Route path="/heatmaps" element={<Navigate to="/dashboard" replace />} />
                 <Route path="/fca" element={<Navigate to="/dashboard" replace />} />
 
-                {/* Default route redirect to dashboard */}
-                <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                {/* Default route redirect to configured landing page */}
+                <Route path="/" element={<Navigate to={settings.defaultLandingPage || "/dashboard"} replace />} />
+                <Route path="*" element={<Navigate to={settings.defaultLandingPage || "/dashboard"} replace />} />
               </Routes>
             </motion.div>
           </AnimatePresence>

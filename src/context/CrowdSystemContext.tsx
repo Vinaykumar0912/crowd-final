@@ -149,6 +149,22 @@ export interface SystemSettings {
   autoEscalation: boolean;
   language: string;
   theme: 'dark' | 'light' | 'system';
+  
+  // Client/User Preference Settings:
+  defaultLandingPage: string; // '/dashboard' | '/live' | '/officer-control'
+  timezone: string; // 'UTC' | 'Asia/Kolkata' | 'America/New_York' | 'Europe/London' | 'Local'
+  timeFormat: '12h' | '24h';
+  accentColor: 'cyan' | 'blue' | 'emerald' | 'violet' | 'amber';
+  sidebarCollapsedDefault: boolean;
+  compactMode: boolean;
+  tablePageSize: number;
+  defaultCameraGrid: '2x2' | '3x3' | '1x2' | 'auto';
+  showFpsOverlay: boolean;
+  showTrackIds: boolean;
+  desktopNotifications: boolean;
+  highContrast: boolean;
+  fontSize: 'sm' | 'md' | 'lg';
+  reducedMotion: boolean;
 }
 
 export type RecommendationStatus = 
@@ -205,14 +221,20 @@ export interface AIModule {
 
 export interface SecurityGuard {
   id: string;
+  eventId?: string;
   name: string;
+  role?: string;
   zone: string;
+  organization?: string;
+  dutyStatus?: 'On Duty' | 'Off Duty' | 'Unavailable' | string;
   isOnline: boolean;
   mobileStatus: 'connected' | 'low_battery' | 'disconnected';
   battery: number;
   phone: string;
   avatar: string;
   status: 'idle' | 'dispatched' | 'alerted';
+  notes?: string;
+  isActive?: boolean;
 }
 
 export interface InstructionLog {
@@ -224,6 +246,28 @@ export interface InstructionLog {
   text: string;
   deliveryStatus: 'SENT' | 'DELIVERED' | 'FAILED';
   readStatus: 'READ' | 'UNREAD';
+}
+
+export interface CoordinationMessage {
+  id: string;
+  eventId?: string;
+  timestamp: string;
+  recipient: string;
+  recipientId?: string;
+  recipientRole?: string;
+  zone?: string;
+  cameraId?: string;
+  officerName?: string;
+  officerId?: number;
+  type: string;
+  priority: 'normal' | 'high' | 'critical';
+  text: string;
+  status: 'Draft' | 'Queued' | 'Internally Sent' | 'Acknowledged' | 'Failed';
+  deliveryStatus?: string;
+  readStatus?: string;
+  channel: string;
+  clientMutationId?: string;
+  acknowledgedAt?: string;
 }
 
 export interface VenuePin {
@@ -285,7 +329,26 @@ interface CrowdSystemContextType {
   clearRecommendationError: () => void;
   aiModules: AIModule[];
   guards: SecurityGuard[];
+  refreshStaff: (eventId?: string) => Promise<void>;
+  addStaffMember: (data: Partial<SecurityGuard>) => Promise<any>;
+  updateStaffMember: (id: string, data: Partial<SecurityGuard>) => Promise<any>;
+  deactivateStaffMember: (id: string, hardDelete?: boolean) => Promise<any>;
   instructionLogs: InstructionLog[];
+  coordinationMessages: CoordinationMessage[];
+  refreshCoordinationMessages: (eventId?: string) => Promise<void>;
+  sendCoordinationMessage: (msg: {
+    event_id: string;
+    zone: string;
+    recipient: string;
+    recipient_id?: string;
+    recipient_role?: string;
+    camera_id?: string;
+    priority?: string;
+    text: string;
+    status?: string;
+    client_mutation_id?: string;
+  }) => Promise<any>;
+  acknowledgeCoordinationMessage: (messageId: string) => Promise<any>;
   venueMap: VenueMapConfig;
   selectedEventId: string;
   setSelectedEventId: (id: string) => void;
@@ -296,6 +359,7 @@ interface CrowdSystemContextType {
   updateEmergencyEventStatus: (eventId: string, action: string) => Promise<void>;
   approveEmergencyDispatch: (eventId: string) => Promise<void>;
   updateEmergencyServices: (services: Partial<Pick<EmergencyState, 'police' | 'medical' | 'fire'>>) => Promise<void>;
+  dispatchEmergencyService: (serviceType: string, stationName?: string, notes?: string) => Promise<any>;
   resolveRecommendation: (id: string) => void;
   approveRecommendation: (id: string) => Promise<{ success: boolean; message?: string; error?: string }>;
   rejectRecommendation: (id: string, reason: string) => Promise<{ success: boolean; message?: string; error?: string }>;
@@ -325,8 +389,10 @@ interface CrowdSystemContextType {
   addEvent: (evt: Omit<CrowdEvent, 'id'> & { venue_name?: string }) => Promise<any>;
   updateEvent: (id: string, evt: Partial<CrowdEvent> & { venue_name?: string }) => Promise<void>;
   deleteEvent: (id: string) => Promise<void>;
+  updateUserProfile: (data: { name?: string; current_password?: string; new_password?: string }) => Promise<{ success: boolean; message?: string; error?: string }>;
   currentTime: string;
   currentEvent: string;
+  activeEventObj: CrowdEvent | undefined;
 }
 
 const CrowdSystemContext = createContext<CrowdSystemContextType | undefined>(undefined);
@@ -363,6 +429,11 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     selectedEventIdRef.current = selectedEventId;
   }, [selectedEventId]);
+
+  const eventsRef = React.useRef(events);
+  useEffect(() => {
+    eventsRef.current = events;
+  }, [events]);
 
   // Onboarding status state
   const [onboardingStatus, setOnboardingStatus] = useState<OnboardingStatus | null>(null);
@@ -466,13 +537,6 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, [token]);
 
-  // Real-time clock tick
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(new Date().toLocaleTimeString());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   // Zones State (Database-backed)
   const [zones, setZones] = useState<Zone[]>([]);
@@ -505,6 +569,9 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Instruction Logs State (Database-backed)
   const [instructionLogs, setInstructionLogs] = useState<InstructionLog[]>([]);
 
+  // Ground Coordination Messages State (Database-backed)
+  const [coordinationMessages, setCoordinationMessages] = useState<CoordinationMessage[]>([]);
+
   // Alerts State (Database-backed)
   const [alerts, setAlerts] = useState<Alert[]>([]);
 
@@ -514,15 +581,68 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const clearRecommendationError = () => setRecommendationError(null);
 
-  // System Settings State (Database-backed)
-  const [settings, setSettings] = useState<SystemSettings>({
-    aiSensitivity: 75,
-    crowdThreshold: 85,
-    soundAlerts: true,
-    autoEscalation: false,
-    language: 'English',
-    theme: 'dark'
+  // System Settings State (Database-backed + User Preferences)
+  const [settings, setSettings] = useState<SystemSettings>(() => {
+    let parsedLocal: any = {};
+    try {
+      const userStr = localStorage.getItem('user');
+      const userId = userStr ? JSON.parse(userStr)?.id : 'guest';
+      const localSaved = localStorage.getItem(`user_settings_${userId}`) || localStorage.getItem('app_user_settings');
+      if (localSaved) {
+        parsedLocal = JSON.parse(localSaved);
+      }
+    } catch (e) {}
+
+    return {
+      aiSensitivity: 75,
+      crowdThreshold: 85,
+      soundAlerts: true,
+      autoEscalation: false,
+      language: 'English',
+      theme: 'dark',
+      defaultLandingPage: '/dashboard',
+      timezone: 'Local',
+      timeFormat: '12h',
+      accentColor: 'cyan',
+      sidebarCollapsedDefault: false,
+      compactMode: false,
+      tablePageSize: 10,
+      defaultCameraGrid: '2x2',
+      showFpsOverlay: true,
+      showTrackIds: true,
+      desktopNotifications: true,
+      highContrast: false,
+      fontSize: 'md',
+      reducedMotion: false,
+      ...parsedLocal
+    };
   });
+
+  // Real-time clock tick respecting configured timezone and time format
+  useEffect(() => {
+    const formatClock = (tz?: string, fmt?: '12h' | '24h') => {
+      try {
+        const opts: Intl.DateTimeFormatOptions = {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: fmt !== '24h'
+        };
+        if (tz && tz !== 'Local') {
+          opts.timeZone = tz;
+        }
+        return new Date().toLocaleTimeString('en-US', opts);
+      } catch (e) {
+        return new Date().toLocaleTimeString();
+      }
+    };
+
+    setCurrentTime(formatClock(settings.timezone, settings.timeFormat));
+    const timer = setInterval(() => {
+      setCurrentTime(formatClock(settings.timezone, settings.timeFormat));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [settings.timezone, settings.timeFormat]);
 
   // Emergency Events & Dispatches State (Database-backed)
   const [activeEmergencyEvent, setActiveEmergencyEvent] = useState<EmergencyEvent | null>(null);
@@ -780,18 +900,24 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }).catch(() => {});
 
     // 2. Security Staff
-    apiService.getStaff().then(data => {
+    apiService.getStaff({ event_id: selectedEventId || undefined }).then(data => {
       if (Array.isArray(data)) {
         setGuards(data.map((g: any) => ({
           id: g.id,
+          eventId: g.event_id,
           name: g.name,
+          role: g.role || 'Security Guard',
           zone: g.zone,
+          organization: g.organization,
+          dutyStatus: g.duty_status || 'On Duty',
           isOnline: g.is_online,
           mobileStatus: g.mobile_status,
           battery: g.battery,
           phone: g.phone,
           avatar: g.avatar,
-          status: g.status
+          status: g.status,
+          notes: g.notes,
+          isActive: g.is_active
         })));
       }
     }).catch(() => {});
@@ -815,19 +941,21 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
     // 4. System Settings
     apiService.getSettings().then(s => {
       if (s) {
-        setSettings({
-          aiSensitivity: s.ai_sensitivity,
-          crowdThreshold: s.crowd_threshold,
-          soundAlerts: s.sound_alerts,
-          autoEscalation: s.auto_escalation,
-          language: s.language,
-          theme: s.theme as any
-        });
+        setSettings(prev => ({
+          ...prev,
+          aiSensitivity: s.ai_sensitivity ?? prev.aiSensitivity,
+          crowdThreshold: s.crowd_threshold ?? prev.crowdThreshold,
+          soundAlerts: s.sound_alerts ?? prev.soundAlerts,
+          autoEscalation: s.auto_escalation ?? prev.autoEscalation,
+          language: s.language ?? prev.language,
+          theme: (s.theme as any) ?? prev.theme
+        }));
       }
     }).catch(() => {});
   }, []);
 
   const currentEvent = events.find(e => e.id === selectedEventId)?.title || (events.length > 0 ? events[0].title : 'System Active');
+  const activeEventObj = events.find(e => e.id === selectedEventId) || onboardingStatus?.event;
 
   // Event Switcher Effect
   useEffect(() => {
@@ -1277,10 +1405,19 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }));
   };
 
-  // MySQL Backed System Settings
+  // System Settings (Database-backed + User Preferences)
   const updateSettings = async (newSettings: Partial<SystemSettings>) => {
     const updated = { ...settings, ...newSettings };
     setSettings(updated);
+
+    // Persist user-specific client preferences
+    try {
+      const userKey = `user_settings_${user?.id || 'guest'}`;
+      localStorage.setItem(userKey, JSON.stringify(updated));
+      localStorage.setItem('app_user_settings', JSON.stringify(updated));
+    } catch (e) {}
+
+    // Persist server-side database settings
     try {
       await apiService.updateSettings({
         ai_sensitivity: updated.aiSensitivity,
@@ -1291,6 +1428,25 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
         theme: updated.theme
       });
     } catch (e) {}
+  };
+
+  const updateUserProfile = async (data: { name?: string; current_password?: string; new_password?: string }) => {
+    try {
+      const res = await apiService.updateProfile(data);
+      if (res && res.id && user) {
+        const updatedUser: AuthUser = {
+          ...user,
+          name: res.name || user.name,
+          email: res.email || user.email,
+          role: res.role || user.role
+        };
+        setUser(updatedUser);
+        localStorage.setItem('user', JSON.stringify(updatedUser));
+      }
+      return { success: true, message: res?.message || 'Profile updated successfully.' };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Failed to update profile.' };
+    }
   };
 
   // MySQL Backed Alerts
@@ -1346,6 +1502,130 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setInstructionLogs(prev => [log, ...prev]);
   };
 
+  // Database-Backed Security Personnel & Coordinator Management
+  const refreshStaff = async (eventId?: string) => {
+    try {
+      const targetEventId = eventId !== undefined ? eventId : selectedEventId;
+      const data = await apiService.getStaff({
+        event_id: targetEventId || undefined,
+        include_inactive: false
+      });
+      if (Array.isArray(data)) {
+        setGuards(data.map((g: any) => ({
+          id: g.id,
+          eventId: g.event_id,
+          name: g.name,
+          role: g.role || 'Security Guard',
+          zone: g.zone,
+          organization: g.organization,
+          dutyStatus: g.duty_status || 'On Duty',
+          isOnline: g.is_online,
+          mobileStatus: g.mobile_status,
+          battery: g.battery,
+          phone: g.phone,
+          avatar: g.avatar,
+          status: g.status,
+          notes: g.notes,
+          isActive: g.is_active
+        })));
+      }
+    } catch (e) {
+      console.error('Failed to refresh security staff:', e);
+    }
+  };
+
+  useEffect(() => {
+    if (selectedEventId) {
+      refreshStaff(selectedEventId);
+      refreshCoordinationMessages(selectedEventId);
+    }
+  }, [selectedEventId]);
+
+  const addStaffMember = async (data: Partial<SecurityGuard>) => {
+    const res = await apiService.createStaff({
+      name: data.name || '',
+      phone: data.phone || '',
+      role: data.role || 'Security Guard',
+      event_id: data.eventId || selectedEventId,
+      zone: data.zone || 'General',
+      organization: data.organization,
+      duty_status: data.dutyStatus || 'On Duty',
+      notes: data.notes
+    });
+    await refreshStaff(selectedEventId);
+    return res;
+  };
+
+  const updateStaffMember = async (id: string, data: Partial<SecurityGuard>) => {
+    const payload: any = {};
+    if (data.name !== undefined) payload.name = data.name;
+    if (data.phone !== undefined) payload.phone = data.phone;
+    if (data.role !== undefined) payload.role = data.role;
+    if (data.eventId !== undefined) payload.event_id = data.eventId;
+    if (data.zone !== undefined) payload.zone = data.zone;
+    if (data.organization !== undefined) payload.organization = data.organization;
+    if (data.dutyStatus !== undefined) payload.duty_status = data.dutyStatus;
+    if (data.notes !== undefined) payload.notes = data.notes;
+    if (data.isActive !== undefined) payload.is_active = data.isActive;
+
+    const res = await apiService.updateStaff(id, payload);
+    await refreshStaff(selectedEventId);
+    return res;
+  };
+
+  const deactivateStaffMember = async (id: string, hardDelete: boolean = false) => {
+    const res = await apiService.deleteStaff(id, hardDelete);
+    await refreshStaff(selectedEventId);
+    return res;
+  };
+
+  // Database-Backed Ground Coordination Guidance Messages
+  const refreshCoordinationMessages = async (eventId?: string) => {
+    try {
+      const targetEventId = eventId !== undefined ? eventId : selectedEventId;
+      const data = await apiService.getCoordinationMessages({
+        event_id: targetEventId || undefined
+      });
+      if (Array.isArray(data)) {
+        setCoordinationMessages(data.map((m: any) => ({
+          id: m.id,
+          eventId: m.event_id,
+          timestamp: m.timestamp,
+          recipient: m.recipient,
+          recipientId: m.recipient_id,
+          recipientRole: m.recipient_role,
+          zone: m.zone,
+          cameraId: m.camera_id,
+          officerName: m.officer_name,
+          officerId: m.officer_id,
+          type: m.type,
+          priority: m.priority || 'normal',
+          text: m.text,
+          status: m.status || 'Internally Sent',
+          deliveryStatus: m.delivery_status,
+          readStatus: m.read_status,
+          channel: m.channel || 'internal',
+          clientMutationId: m.client_mutation_id,
+          acknowledgedAt: m.acknowledged_at
+        })));
+      }
+    } catch (e) {
+      console.error('Failed to refresh coordination messages:', e);
+    }
+  };
+
+  const sendCoordinationMessage = async (msg: any) => {
+    const res = await apiService.sendCoordinationMessage(msg);
+    await refreshCoordinationMessages(selectedEventId);
+    return res;
+  };
+
+  const acknowledgeCoordinationMessage = async (messageId: string) => {
+    const res = await apiService.updateCoordinationStatus(messageId, 'Acknowledged');
+    await refreshCoordinationMessages(selectedEventId);
+    return res;
+  };
+
   const updateVenueMap = (config: Partial<VenueMapConfig>) => {
     setVenueMap(prev => ({ ...prev, ...config }));
   };
@@ -1392,10 +1672,11 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return fallbackEvt;
   };
 
-  const updateEvent = async (id: string, evt: Partial<CrowdEvent>) => {
+  const updateEvent = async (id: string, evt: Partial<CrowdEvent> & { venue_name?: string }) => {
     try {
       const res = await apiService.updateEvent(id, {
         title: evt.title,
+        venue_name: (evt as any).venue_name,
         capacity: evt.capacity,
         staff: evt.staff,
         risk: evt.risk,
@@ -1416,10 +1697,37 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
           limits: res.limits,
           mapUrl: res.map_url
         } : e));
-        return;
+        setOnboardingStatus(prev => prev ? {
+          ...prev,
+          event: {
+            ...prev.event,
+            ...res,
+            start: res.start_time,
+            end: res.end_time,
+            mapUrl: res.map_url
+          }
+        } : prev);
+        if (res.capacity && res.capacity > 0) {
+          setAreaSummary(prev => ({ ...prev, totalCapacity: res.capacity }));
+        }
+        return res;
       }
-    } catch (e) {}
-    setEvents(prev => prev.map(e => e.id === id ? { ...e, ...evt } : e));
+    } catch (e: any) {
+      console.error('Error updating event:', e);
+      throw e;
+    }
+  };
+
+  const dispatchEmergencyService = async (serviceType: string, stationName?: string, notes?: string) => {
+    const curEventId = selectedEventIdRef.current;
+    const res = await apiService.dispatchService({
+      service_type: serviceType,
+      event_id: curEventId || undefined,
+      station_name: stationName,
+      notes: notes
+    });
+    await fetchEmergencyStatus(curEventId || undefined);
+    return res;
   };
 
   const deleteEvent = async (id: string) => {
@@ -1578,7 +1886,15 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
               : 0;
             const curZones = Array.isArray(data.zones) ? data.zones.filter((z: any) => z.event_id === curEventId) : [];
             const highRiskZones = curZones.filter((z: any) => ['high', 'critical'].includes(String(z.risk_level).toLowerCase())).length;
-            const totalCapacity = curZones.reduce((sum: number, z: any) => sum + (z.capacity || 0), 0) || 5000;
+            const currentEvt = curEventId ? eventsRef.current.find(e => e.id === curEventId) : null;
+            const zoneCapSum = curZones.reduce((sum: number, z: any) => sum + (z.capacity || 0), 0);
+            const totalCapacity = (currentEvt?.capacity && currentEvt.capacity > 0)
+              ? currentEvt.capacity
+              : (zoneCapSum > 0
+                ? zoneCapSum
+                : (data.area_summary?.total_capacity && data.area_summary.total_capacity > 0
+                  ? data.area_summary.total_capacity
+                  : 5000));
             
             // Respect authoritative backend risk from area_summary / risk_category if present
             const backendRisk = (data.area_summary?.overall_risk || data.risk_category || '').toLowerCase();
@@ -1680,7 +1996,15 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
       clearRecommendationError,
       aiModules,
       guards,
+      refreshStaff,
+      addStaffMember,
+      updateStaffMember,
+      deactivateStaffMember,
       instructionLogs,
+      coordinationMessages,
+      refreshCoordinationMessages,
+      sendCoordinationMessage,
+      acknowledgeCoordinationMessage,
       venueMap,
       selectedEventId,
       setSelectedEventId,
@@ -1720,8 +2044,11 @@ export const CrowdSystemProvider: React.FC<{ children: React.ReactNode }> = ({ c
       addEvent,
       updateEvent,
       deleteEvent,
+      dispatchEmergencyService,
+      updateUserProfile,
       currentTime,
-      currentEvent
+      currentEvent,
+      activeEventObj
     }}>
       {children}
     </CrowdSystemContext.Provider>

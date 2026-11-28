@@ -11,13 +11,10 @@ import {
   Moon, 
   Sun,
   User,
+  Users,
   Settings,
   LogOut,
-  X,
-  Building,
-  ChevronDown,
-  Edit2,
-  Save
+  ChevronDown
 } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router-dom';
 
@@ -35,45 +32,16 @@ export const Topbar: React.FC = () => {
     updateSettings,
     user,
     logout,
-    onboardingStatus,
-    updateEvent
+    onboardingStatus
   } = useCrowdSystem();
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
-  const [showProfileModal, setShowProfileModal] = useState(false);
-  const [showEventModal, setShowEventModal] = useState(false);
-
-  // Edit Event State inside My Event Modal
-  const [isEditingEvent, setIsEditingEvent] = useState(false);
-  const [editTitle, setEditTitle] = useState('');
-  const [editVenue, setEditVenue] = useState('');
-  const [editCapacity, setEditCapacity] = useState(5000);
-  const [editLimits, setEditLimits] = useState(4200);
-  const [editStaff, setEditStaff] = useState(20);
-  const [editRisk, setEditRisk] = useState<'low' | 'medium' | 'high'>('medium');
-  const [editStart, setEditStart] = useState('08:00 AM');
-  const [editEnd, setEditEnd] = useState('10:00 PM');
-  const [isSavingEvent, setIsSavingEvent] = useState(false);
 
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const activeAlerts = alerts.filter(a => !a.resolved);
 
   const activeEventObj = events.find(e => e.id === selectedEventId) || onboardingStatus?.event;
-
-  // Initialize edit fields when opening modal
-  useEffect(() => {
-    if (activeEventObj) {
-      setEditTitle(activeEventObj.title || '');
-      setEditVenue(activeEventObj.venueName || 'Main Arena Complex');
-      setEditCapacity(activeEventObj.capacity || 5000);
-      setEditLimits(activeEventObj.limits || 4200);
-      setEditStaff(activeEventObj.staff || 20);
-      setEditRisk(activeEventObj.risk || 'medium');
-      setEditStart(activeEventObj.start || '08:00 AM');
-      setEditEnd(activeEventObj.end || '10:00 PM');
-    }
-  }, [activeEventObj, showEventModal]);
 
   // Click outside listener to close account dropdown
   useEffect(() => {
@@ -94,31 +62,7 @@ export const Topbar: React.FC = () => {
   const handleLogout = () => {
     setShowAccountMenu(false);
     logout();
-    navigate('/login', { replace: true });
-  };
-
-  const handleSaveEvent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeEventObj || !editTitle.trim()) return;
-
-    setIsSavingEvent(true);
-    try {
-      await updateEvent(activeEventObj.id, {
-        title: editTitle.trim(),
-        venue_name: editVenue.trim(),
-        capacity: Number(editCapacity),
-        limits: Number(editLimits),
-        staff: Number(editStaff),
-        risk: editRisk,
-        start: editStart,
-        end: editEnd
-      });
-      setIsEditingEvent(false);
-    } catch (err) {
-      console.error('Failed to update event:', err);
-    } finally {
-      setIsSavingEvent(false);
-    }
+    navigate('/', { replace: true });
   };
 
   // User initials
@@ -286,13 +230,13 @@ export const Topbar: React.FC = () => {
                   </span>
                 </div>
 
-                {/* Exactly 4 Specified Options */}
+                {/* Exactly 5 Specified Options */}
                 <div className="py-1">
                   {/* Option 1: My Profile */}
                   <button
                     onClick={() => {
                       setShowAccountMenu(false);
-                      setShowProfileModal(true);
+                      navigate('/profile');
                     }}
                     className="w-full px-4 py-2.5 text-left text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-900/80 flex items-center gap-2.5 transition-colors"
                   >
@@ -304,7 +248,7 @@ export const Topbar: React.FC = () => {
                   <button
                     onClick={() => {
                       setShowAccountMenu(false);
-                      setShowEventModal(true);
+                      navigate('/my-event');
                     }}
                     className="w-full px-4 py-2.5 text-left text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-900/80 flex items-center gap-2.5 transition-colors"
                   >
@@ -312,11 +256,35 @@ export const Topbar: React.FC = () => {
                     <span>My Event</span>
                   </button>
 
-                  {/* Option 3: Account Settings */}
+                  {/* Option 3: Officer Control Panel */}
                   <button
                     onClick={() => {
                       setShowAccountMenu(false);
-                      navigate('/settings');
+                      navigate('/officer-control');
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-900/80 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Sliders className="w-4 h-4 text-cyan-400" />
+                    <span>Officer Control Panel</span>
+                  </button>
+
+                  {/* Option 4: Manage Event Personnel */}
+                  <button
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      navigate('/manage-personnel');
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-900/80 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Users className="w-4 h-4 text-cyan-400" />
+                    <span>Manage Event Personnel</span>
+                  </button>
+
+                  {/* Option 5: Account Settings */}
+                  <button
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      navigate('/account-settings');
                     }}
                     className="w-full px-4 py-2.5 text-left text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-900/80 flex items-center gap-2.5 transition-colors"
                   >
@@ -325,7 +293,7 @@ export const Topbar: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Option 4: Logout */}
+                {/* Option 6: Logout */}
                 <div className="py-1">
                   <button
                     onClick={handleLogout}
@@ -340,264 +308,6 @@ export const Topbar: React.FC = () => {
           </div>
         </div>
       </header>
-
-      {/* MY PROFILE MODAL */}
-      {showProfileModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-          <div className="w-full max-w-md cyber-glass p-6 rounded-2xl border border-cyan-500/40 space-y-5">
-            <div className="flex items-center justify-between border-b border-cyber-border/40 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-cyan-950/60 border border-cyan-500/30 text-cyan-400">
-                  <User className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold text-white">Operator Profile</h3>
-                  <p className="text-[10px] text-slate-400">Authenticated terminal identity</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => setShowProfileModal(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-900 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3.5 text-xs">
-              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-950 border border-cyber-border">
-                <div className="w-12 h-12 rounded-full bg-cyan-950 border-2 border-cyan-500/40 flex items-center justify-center font-bold text-cyan-300 text-sm">
-                  {initials}
-                </div>
-                <div>
-                  <p className="text-sm font-bold text-white">{user?.name || 'Officer J. Doe'}</p>
-                  <p className="text-[11px] text-slate-400">{user?.email || 'surveillance.ops@smartcity.gov'}</p>
-                  <span className="inline-block mt-0.5 text-[9px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 font-bold border border-cyan-500/30">
-                    {user?.role || 'Command Officer'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-slate-950 border border-cyber-border space-y-2 font-mono text-[11px]">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">OPERATOR ID:</span>
-                  <span className="text-slate-200">OP-{user?.id || '101'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">CLEARANCE:</span>
-                  <span className="text-cyan-400 font-bold">LEVEL 4 - COMMAND</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">SESSION:</span>
-                  <span className="text-green-400 font-bold flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
-                    AUTHORIZED
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">ACTIVE EVENT:</span>
-                  <span className="text-slate-300 truncate max-w-[200px]">
-                    {activeEventObj?.title || 'None Assigned'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-2 flex justify-end">
-              <button
-                onClick={() => setShowProfileModal(false)}
-                className="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs uppercase tracking-wider transition-colors"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MY EVENT MODAL */}
-      {showEventModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-          <div className="w-full max-w-lg cyber-glass p-6 rounded-2xl border border-cyan-500/40 space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-cyber-border/40 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-cyan-950/60 border border-cyan-500/30 text-cyan-400">
-                  <Calendar className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold text-white">My Security Event</h3>
-                  <p className="text-[10px] text-slate-400">Configured operation parameters</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => {
-                  setShowEventModal(false);
-                  setIsEditingEvent(false);
-                }}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-900 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {!activeEventObj ? (
-              <div className="p-6 rounded-xl bg-slate-950 border border-cyber-border text-center space-y-3">
-                <p className="text-xs text-slate-400">No operational event is currently configured for your account.</p>
-                <button
-                  onClick={() => {
-                    setShowEventModal(false);
-                    navigate('/event-setup');
-                  }}
-                  className="px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs uppercase tracking-wider transition-colors inline-flex items-center gap-1.5 shadow-[0_0_12px_rgba(6,182,212,0.2)]"
-                >
-                  <span>Configure Event Now</span>
-                </button>
-              </div>
-            ) : isEditingEvent ? (
-              /* Edit Event Form */
-              <form onSubmit={handleSaveEvent} className="space-y-4 text-xs">
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Operation Title</label>
-                  <input
-                    type="text"
-                    required
-                    value={editTitle}
-                    onChange={(e) => setEditTitle(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-950 border border-cyber-border rounded-lg text-white"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Venue Name</label>
-                  <input
-                    type="text"
-                    value={editVenue}
-                    onChange={(e) => setEditVenue(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-950 border border-cyber-border rounded-lg text-white"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-400 uppercase">Max Capacity</label>
-                    <input
-                      type="number"
-                      value={editCapacity}
-                      onChange={(e) => setEditCapacity(Number(e.target.value))}
-                      className="w-full px-3 py-2 bg-slate-950 border border-cyber-border rounded-lg text-white font-mono"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-400 uppercase">Alert Threshold (Limits)</label>
-                    <input
-                      type="number"
-                      value={editLimits}
-                      onChange={(e) => setEditLimits(Number(e.target.value))}
-                      className="w-full px-3 py-2 bg-slate-950 border border-cyber-border rounded-lg text-white font-mono"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-400 uppercase">Security Staff</label>
-                    <input
-                      type="number"
-                      value={editStaff}
-                      onChange={(e) => setEditStaff(Number(e.target.value))}
-                      className="w-full px-3 py-2 bg-slate-950 border border-cyber-border rounded-lg text-white font-mono"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-400 uppercase">Risk Level</label>
-                    <select
-                      value={editRisk}
-                      onChange={(e) => setEditRisk(e.target.value as any)}
-                      className="w-full px-3 py-2 bg-slate-950 border border-cyber-border rounded-lg text-white"
-                    >
-                      <option value="low">Low Risk</option>
-                      <option value="medium">Medium Risk</option>
-                      <option value="high">High Risk</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2 pt-3 border-t border-cyber-border/40">
-                  <button
-                    type="button"
-                    onClick={() => setIsEditingEvent(false)}
-                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={isSavingEvent}
-                    className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs uppercase flex items-center gap-1.5"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{isSavingEvent ? 'Saving...' : 'Save Changes'}</span>
-                  </button>
-                </div>
-              </form>
-            ) : (
-              /* View Event Details */
-              <div className="space-y-4 text-xs">
-                <div className="p-4 rounded-xl bg-slate-950 border border-cyber-border space-y-3">
-                  <div>
-                    <span className="text-[10px] text-slate-500 uppercase font-mono block">EVENT TITLE:</span>
-                    <h4 className="text-base font-extrabold text-white">{activeEventObj.title}</h4>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-500 uppercase font-mono block">VENUE COMPLEX:</span>
-                    <p className="text-xs font-semibold text-slate-300 flex items-center gap-1.5 mt-0.5">
-                      <Building className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>{activeEventObj.venueName || 'Main Complex Arena'}</span>
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 font-mono text-[11px]">
-                  <div className="p-3 rounded-xl bg-slate-950 border border-cyber-border">
-                    <span className="text-slate-500 block text-[9px] uppercase">MAX CAPACITY:</span>
-                    <strong className="text-white text-sm">{activeEventObj.capacity}</strong>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-950 border border-cyber-border">
-                    <span className="text-slate-500 block text-[9px] uppercase">ALERT THRESHOLD:</span>
-                    <strong className="text-cyan-400 text-sm">{activeEventObj.limits}</strong>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-950 border border-cyber-border">
-                    <span className="text-slate-500 block text-[9px] uppercase">SECURITY SQUAD:</span>
-                    <strong className="text-white text-sm">{activeEventObj.staff} officers</strong>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-950 border border-cyber-border">
-                    <span className="text-slate-500 block text-[9px] uppercase">RISK ASSESSMENT:</span>
-                    <strong className="text-amber-400 text-sm uppercase">{activeEventObj.risk}</strong>
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-xl bg-slate-950 border border-cyber-border flex items-center justify-between text-xs font-mono">
-                  <span className="text-slate-500">OPERATIONAL HOURS:</span>
-                  <span className="text-slate-200">{activeEventObj.start} — {activeEventObj.end}</span>
-                </div>
-
-                <div className="pt-2 flex items-center justify-between">
-                  <button
-                    onClick={() => setIsEditingEvent(true)}
-                    className="px-4 py-2 rounded-xl bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center gap-1.5 transition-colors"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                    <span>Edit Event Details</span>
-                  </button>
-
-                  <button
-                    onClick={() => setShowEventModal(false)}
-                    className="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs uppercase tracking-wider transition-colors"
-                  >
-                    Close
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </>
   );
 };

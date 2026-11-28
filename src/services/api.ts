@@ -1,5 +1,21 @@
-const API_BASE_URL = 'http://localhost:8000/api';
-const WS_BASE_URL = 'ws://localhost:8000/ws/live';
+const getApiBaseUrl = () => {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname || 'localhost';
+    return `http://${host}:8000/api`;
+  }
+  return 'http://localhost:8000/api';
+};
+
+const getWsBaseUrl = () => {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname || 'localhost';
+    return `ws://${host}:8000/ws/live`;
+  }
+  return 'ws://localhost:8000/ws/live';
+};
+
+export const API_BASE_URL = getApiBaseUrl();
+export const WS_BASE_URL = getWsBaseUrl();
 
 const getAuthHeaders = (): Record<string, string> => {
   const token = localStorage.getItem('token');
@@ -37,6 +53,21 @@ export const apiService = {
       headers: { ...getAuthHeaders() }
     });
     if (!res.ok) return null;
+    return await res.json();
+  },
+  updateProfile: async (data: { name?: string; current_password?: string; new_password?: string }) => {
+    const res = await fetch(`${API_BASE_URL}/auth/profile`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(data)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to update profile' }));
+      throw new Error(err.detail || 'Failed to update profile');
+    }
     return await res.json();
   },
   getOnboardingStatus: async (eventId?: string) => {
@@ -111,6 +142,34 @@ export const apiService = {
   },
   controlCameraPlayback: async (camId: string, action: 'analyze' | 'play' | 'pause' | 'stop' | 'restart' | 'start_analysis' | 'stop_analysis') => {
     const res = await fetch(`${API_BASE_URL}/cameras/${camId}/playback?action=${action}`, { method: 'PUT' });
+    return await res.json();
+  },
+  getPipelineDiagnostics: async (eventId?: string, sinceId?: number) => {
+    const params = new URLSearchParams();
+    if (eventId) params.append('event_id', eventId);
+    if (sinceId !== undefined && sinceId > 0) params.append('since_id', sinceId.toString());
+    const query = params.toString() ? `?${params.toString()}` : '';
+    const res = await fetch(`${API_BASE_URL}/cameras/diagnostics${query}`, {
+      headers: { ...getAuthHeaders() }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to fetch pipeline diagnostics');
+    }
+    return await res.json();
+  },
+  getVenueHeatmapOverlay: async (eventId?: string, demoScenario?: string) => {
+    const params = new URLSearchParams();
+    if (eventId) params.append("event_id", eventId);
+    if (demoScenario && demoScenario !== "live") params.append("demo_scenario", demoScenario);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    const res = await fetch(`${API_BASE_URL}/heatmap/venue-overlay${qs}`, {
+      headers: { ...getAuthHeaders() }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Failed to fetch venue heatmap overlay");
+    }
     return await res.json();
   },
   updateCamera: async (camId: string, camera: Partial<{ name: string; rtspUrl: string; location: string; capacity: number; resolution: string; fps: number; status: string; enabled: boolean; zone_id: string; event_id: string }>) => {
@@ -393,6 +452,10 @@ export const apiService = {
       headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(evt)
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to update event specifications');
+    }
     return await res.json();
   },
   deleteEvent: async (evtId: string) => {
@@ -471,10 +534,96 @@ export const apiService = {
     const res = await fetch(`${API_BASE_URL}/emergency/services?${query}`, { method: 'PUT' });
     return await res.json();
   },
+  dispatchService: async (payload: { service_type: string; event_id?: string; station_name?: string; priority?: string; notes?: string }) => {
+    const res = await fetch(`${API_BASE_URL}/emergency/dispatch-service`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Emergency service dispatch failed');
+    }
+    return await res.json();
+  },
 
-  // Security Staff & Dispatch Instructions
-  getStaff: async () => {
-    const res = await fetch(`${API_BASE_URL}/staff`);
+  // Security Staff & Personnel Directory
+  getStaff: async (params?: { event_id?: string; role?: string; duty_status?: string; zone?: string; search?: string; include_inactive?: boolean }) => {
+    const query = new URLSearchParams();
+    if (params?.event_id) query.append('event_id', params.event_id);
+    if (params?.role && params.role !== 'all') query.append('role', params.role);
+    if (params?.duty_status && params.duty_status !== 'all') query.append('duty_status', params.duty_status);
+    if (params?.zone && params.zone !== 'all') query.append('zone', params.zone);
+    if (params?.search) query.append('search', params.search);
+    if (params?.include_inactive) query.append('include_inactive', 'true');
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    const res = await fetch(`${API_BASE_URL}/staff${qs}`, {
+      headers: { ...getAuthHeaders() }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to fetch security staff');
+    }
+    return await res.json();
+  },
+  createStaff: async (data: {
+    name: string;
+    phone: string;
+    role?: string;
+    event_id?: string;
+    zone: string;
+    organization?: string;
+    duty_status?: string;
+    notes?: string;
+  }) => {
+    const res = await fetch(`${API_BASE_URL}/staff`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(data)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to register personnel');
+    }
+    return await res.json();
+  },
+  updateStaff: async (id: string, data: Partial<{
+    name: string;
+    phone: string;
+    role: string;
+    event_id: string;
+    zone: string;
+    organization: string;
+    duty_status: string;
+    notes: string;
+    is_active: boolean;
+  }>) => {
+    const res = await fetch(`${API_BASE_URL}/staff/${id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(data)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to update personnel');
+    }
+    return await res.json();
+  },
+  deleteStaff: async (id: string, hardDelete: boolean = false) => {
+    const res = await fetch(`${API_BASE_URL}/staff/${id}?hard_delete=${hardDelete}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to deactivate personnel');
+    }
     return await res.json();
   },
   getInstructions: async () => {
@@ -487,6 +636,65 @@ export const apiService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(instruction)
     });
+    return await res.json();
+  },
+
+  // Ground Coordination Messages
+  getCoordinationMessages: async (params?: { event_id?: string; zone?: string; recipient_id?: string; status_filter?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.event_id) query.append('event_id', params.event_id);
+    if (params?.zone && params.zone !== 'all') query.append('zone', params.zone);
+    if (params?.recipient_id && params.recipient_id !== 'all') query.append('recipient_id', params.recipient_id);
+    if (params?.status_filter && params.status_filter !== 'all') query.append('status_filter', params.status_filter);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    const res = await fetch(`${API_BASE_URL}/staff/coordination${qs}`, {
+      headers: { ...getAuthHeaders() }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to fetch coordination messages');
+    }
+    return await res.json();
+  },
+  sendCoordinationMessage: async (message: {
+    event_id: string;
+    zone: string;
+    recipient: string;
+    recipient_id?: string;
+    recipient_role?: string;
+    camera_id?: string;
+    priority?: string;
+    text: string;
+    status?: string;
+    client_mutation_id?: string;
+  }) => {
+    const res = await fetch(`${API_BASE_URL}/staff/coordination`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(message)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to transmit coordination message');
+    }
+    return await res.json();
+  },
+  updateCoordinationStatus: async (messageId: string, status: string) => {
+    const res = await fetch(`${API_BASE_URL}/staff/coordination/${messageId}/status`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ status })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to update coordination status');
+    }
     return await res.json();
   },
 

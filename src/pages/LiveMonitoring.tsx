@@ -15,6 +15,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { CameraCard } from '../components/CameraCard';
+import { LiveDiagnosticsPanel } from '../components/LiveDiagnosticsPanel';
 
 const API_BASE_URL = 'http://localhost:8000/api';
 
@@ -24,7 +25,8 @@ export const LiveMonitoring: React.FC = () => {
     activeCameraId, 
     setActiveCameraId, 
     controlCameraPlayback, 
-    triggerEmergency
+    triggerEmergency,
+    selectedEventId
   } = useCrowdSystem();
   
   const [searchTerm, setSearchTerm] = useState('');
@@ -95,9 +97,11 @@ export const LiveMonitoring: React.FC = () => {
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-[calc(100vh-6rem)]">
-      {/* CCTV Navigation Sidebar (Col 3) */}
-      <div className="lg:col-span-3 cyber-glass p-4 rounded-xl border border-blue-500/10 flex flex-col h-full overflow-hidden justify-between">
+    <div className="flex flex-col gap-4 h-[calc(100vh-6rem)]">
+      <LiveDiagnosticsPanel eventId={selectedEventId} />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1 min-h-0 overflow-hidden">
+        {/* CCTV Navigation Sidebar (Col 3) */}
+        <div className="lg:col-span-3 cyber-glass p-4 rounded-xl border border-blue-500/10 flex flex-col h-full overflow-hidden justify-between">
         <div className="space-y-4 flex-1 overflow-hidden flex flex-col">
           <div className="flex items-center justify-between border-b border-slate-900 pb-2">
             <h3 className="text-xs uppercase tracking-wider font-bold text-slate-300">
@@ -543,6 +547,7 @@ export const LiveMonitoring: React.FC = () => {
           </div>
         </>
       )}
+      </div>
     </div>
   );
 };

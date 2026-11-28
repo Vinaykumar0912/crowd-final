@@ -70,7 +70,9 @@ export const Dashboard: React.FC = () => {
   const analyzingCams = cameras.filter(c => c.enabled && (c.playbackStatus === 'analyzing' || c.playbackStatus === 'playing'));
   const totalCams = cameras.length;
   const currentCount = areaSummary.totalCount > 0 ? areaSummary.totalCount : analyzingCams.reduce((sum, c) => sum + (c.count || 0), 0);
-  const totalCapacity = areaSummary.totalCapacity > 0 ? areaSummary.totalCapacity : (currentEvtObj?.capacity || analyzingCams.reduce((sum, c) => sum + (c.capacity || 200), 0));
+  const totalCapacity = (currentEvtObj?.capacity && currentEvtObj.capacity > 0)
+    ? currentEvtObj.capacity
+    : (areaSummary.totalCapacity > 0 ? areaSummary.totalCapacity : (analyzingCams.reduce((sum, c) => sum + (c.capacity || 200), 0) || 5000));
   const occupancyPercent = totalCapacity > 0 ? Math.min(100, Math.round((currentCount / totalCapacity) * 100)) : 0;
 
   // Authoritative aggregate risk derived directly from backend risk evaluation engine

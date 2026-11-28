@@ -12,7 +12,11 @@ import {
   Pause,
   Square,
   RotateCcw,
-  Settings
+  Settings,
+  PhoneCall,
+  Radio,
+  Users,
+  Compass
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 
@@ -25,7 +29,9 @@ export const OfficerControlPanel: React.FC = () => {
     events,
     selectedEventId,
     controlCameraPlayback,
-    addEvent
+    addEvent,
+    guards,
+    instructionLogs
   } = useCrowdSystem();
 
   // Create Event Modal State
@@ -77,6 +83,14 @@ export const OfficerControlPanel: React.FC = () => {
               {events.find(e => e.id === selectedEventId)?.title || (events.length > 0 ? events[0].title : 'Active Operation')}
             </span>
           </div>
+
+          <button
+            onClick={() => navigate('/staff-communication')}
+            className="px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyber-border text-cyan-400 font-bold text-xs uppercase tracking-wider transition-all flex items-center gap-2"
+          >
+            <Compass className="w-4 h-4 text-cyan-400" />
+            <span>Ground Coordination ➔</span>
+          </button>
 
           <button
             onClick={() => navigate('/cameras')}
@@ -163,18 +177,28 @@ export const OfficerControlPanel: React.FC = () => {
 
                 {/* Video Stream Box */}
                 <div className="relative aspect-video rounded-xl bg-slate-950 border border-slate-900 overflow-hidden flex items-center justify-center group">
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent z-10" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent z-10 pointer-events-none" />
 
                   {/* Grid Lines */}
-                  <div className="absolute inset-0 bg-[linear-gradient(to_right,#1e293b15_1px,transparent_1px),linear-gradient(to_bottom,#1e293b15_1px,transparent_1px)] bg-[size:2rem_2rem]" />
+                  <div className="absolute inset-0 bg-[linear-gradient(to_right,#1e293b15_1px,transparent_1px),linear-gradient(to_bottom,#1e293b15_1px,transparent_1px)] bg-[size:2rem_2rem] pointer-events-none" />
 
-                  {/* Video Icon */}
-                  <div className="z-0 text-center space-y-2">
-                    <Video className={`w-8 h-8 mx-auto ${isAnalyzing ? 'text-cyan-400 animate-pulse' : 'text-slate-600'}`} />
-                    <span className="text-[10px] text-slate-500 block uppercase tracking-wider font-bold">
-                      {isAnalyzing ? '● ANALYZING' : 'PAUSED / OFF'}
-                    </span>
-                  </div>
+                  {isAnalyzing ? (
+                    <img
+                      src={`http://localhost:8000/api/cameras/${cam.id}/stream`}
+                      alt={cam.name}
+                      className="w-full h-full object-contain bg-black z-0"
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = 'none';
+                      }}
+                    />
+                  ) : (
+                    <div className="z-0 text-center space-y-2">
+                      <Video className="w-8 h-8 mx-auto text-slate-600" />
+                      <span className="text-[10px] text-slate-500 block uppercase tracking-wider font-bold">
+                        PAUSED / OFF
+                      </span>
+                    </div>
+                  )}
 
                   {/* FPS Overlay */}
                   <div className="absolute top-2 left-2 z-20 flex items-center gap-2">
@@ -302,6 +326,115 @@ export const OfficerControlPanel: React.FC = () => {
               </GlassCard>
             );
           })}
+        </div>
+      </div>
+
+      {/* TACTICAL STAFF ROSTER & DISPATCH DIRECTIVES SECTION */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* On-Duty Security Personnel (Col 7) */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-900 pb-2">
+            <div>
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                <Users className="w-5 h-5 text-cyan-400" />
+                <span>On-Duty Security Personnel & Radio Fleet</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Active security guards deployed across event sectors with live radio telemetry.
+              </p>
+            </div>
+            <button
+              onClick={() => navigate('/staff-communication')}
+              className="text-xs text-cyan-400 hover:text-cyan-300 font-mono font-bold flex items-center gap-1"
+            >
+              <span>Manage Staff ➔</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {guards.length === 0 ? (
+              <div className="col-span-2 text-center py-8 rounded-xl bg-slate-950/40 border border-slate-900 text-slate-500 text-xs">
+                No security personnel registered. Deploy staff in Security Staff Dispatch.
+              </div>
+            ) : (
+              guards.slice(0, 6).map((guard) => (
+                <GlassCard key={guard.id} className="p-3.5 space-y-2 border-slate-900 hover:border-cyan-500/30 transition-all font-mono text-xs">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-full bg-cyan-950/80 border border-cyan-500/30 flex items-center justify-center font-bold text-cyan-400 text-[10px]">
+                        {guard.name.substring(0, 2).toUpperCase()}
+                      </div>
+                      <div>
+                        <p className="font-bold text-white leading-tight">{guard.name}</p>
+                        <p className="text-[10px] text-slate-400">{guard.zone}</p>
+                      </div>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase border ${
+                      guard.status === 'dispatched' ? 'bg-amber-950/60 border-amber-500/30 text-amber-300' :
+                      guard.status === 'alerted' ? 'bg-red-950/60 border-red-500/30 text-red-300' :
+                      'bg-emerald-950/60 border-emerald-500/30 text-emerald-300'
+                    }`}>
+                      {guard.status}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1 border-t border-slate-900/80 text-[10px] text-slate-500">
+                    <span className="flex items-center gap-1">
+                      <Radio className="w-3 h-3 text-cyan-400" />
+                      <span>{guard.mobileStatus}</span>
+                    </span>
+                    <span>Battery: {guard.battery}%</span>
+                  </div>
+                </GlassCard>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Command Directives & Dispatch Logs (Col 5) */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-900 pb-2">
+            <div>
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                <PhoneCall className="w-5 h-5 text-cyan-400" />
+                <span>Command Directives Queue</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Real-time incident response transmissions sent to field personnel.
+              </p>
+            </div>
+            <span className="text-[10px] font-mono font-bold text-cyan-400 bg-cyan-950/50 border border-cyan-500/20 px-2 py-0.5 rounded">
+              {instructionLogs.length} Logged
+            </span>
+          </div>
+
+          <GlassCard className="p-4 space-y-3 max-h-[300px] overflow-y-auto">
+            {instructionLogs.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 text-xs">
+                No active directives transmitted. Control room communications on standby.
+              </div>
+            ) : (
+              instructionLogs.slice(0, 5).map((log) => (
+                <div key={log.id} className="p-3 rounded-xl bg-slate-950/60 border border-slate-900 text-xs space-y-1 font-mono">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-cyan-300">{log.recipient}</span>
+                    <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase border ${
+                      log.priority === 'emergency' ? 'bg-red-950 border-red-500/40 text-red-300' :
+                      log.priority === 'urgent' ? 'bg-amber-950 border-amber-500/40 text-amber-300' :
+                      'bg-slate-900 border-slate-800 text-slate-400'
+                    }`}>
+                      {log.priority}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 font-sans">{log.text}</p>
+                  <div className="flex justify-between items-center text-[9px] text-slate-500 pt-1">
+                    <span>{log.timestamp}</span>
+                    <span className="text-emerald-400 font-bold">{log.deliveryStatus}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </GlassCard>
         </div>
       </div>
 

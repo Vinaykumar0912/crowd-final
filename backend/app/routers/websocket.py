@@ -98,10 +98,11 @@ async def start_ai_processing_loop():
                 if c.enabled and c.status == "online" and c.playback_status in ["analyzing", "playing"]
             ]
 
-            # Ingestion owner synchronization: stop workers for cameras no longer analyzing
-            analyzing_ids = {c.id for c in analyzing_cams}
+            # Ingestion owner synchronization: stop workers for cameras explicitly stopped, disabled, or deleted
+            all_cam_map = {c.id: c for c in cameras}
             for active_cam_id in list(stream_manager.workers.keys()):
-                if active_cam_id not in analyzing_ids:
+                cam_rec = all_cam_map.get(active_cam_id)
+                if cam_rec is None or cam_rec.playback_status in ["stopped", "error"] or not cam_rec.enabled:
                     stream_manager.stop_worker(active_cam_id)
 
             active_emergency_event = None
@@ -111,15 +112,15 @@ async def start_ai_processing_loop():
             if analyzing_cams:
                 for cam in analyzing_cams:
                     worker = stream_manager.workers.get(cam.id)
-                    # Detect external restart / fresh-start invalidation (DB heartbeat cleared to None/0 while local worker frame_seq > 0)
-                    if worker and cam.last_frame_timestamp is None and cam.last_frame_seq == 0 and getattr(worker, "frame_seq", 0) > 0:
-                        stream_manager.stop_worker(cam.id)
-                        worker = None
 
                     if not worker and cam.rtsp_url and cam.playback_status in ["analyzing", "playing"]:
-                        worker = stream_manager.get_or_create_worker(
-                            cam.id, cam.rtsp_url, cam.source_type or "video", cam.capacity or 200, cam.event_id
-                        )
+                        try:
+                            worker = stream_manager.get_or_create_worker(
+                                cam.id, cam.rtsp_url, cam.source_type or "video", cam.capacity or 200, cam.event_id
+                            )
+                        except Exception as worker_err:
+                            logger.error(f"[AI][WORKER] Failed to start worker for camera {cam.id}: {worker_err}")
+                            worker = None
 
                     if worker and worker.is_running and not worker.is_paused:
                         # Use REAL frame detection metrics from stream worker
@@ -130,8 +131,7 @@ async def start_ai_processing_loop():
                         cam.source_fps = worker.source_fps
                         cam.processing_fps = worker.processing_fps
 
-                        # Trustworthy frame health signal (Task 7.6.4)
-                        # Advances strictly when genuinely new frames have been processed
+                        # Trustworthy frame health signal
                         worker_obs_ts = getattr(worker, "last_observation_timestamp", 0.0)
                         worker_frame_seq = getattr(worker, "frame_seq", 0)
                         if worker_obs_ts > 0.0 and worker_frame_seq > 0:
@@ -145,73 +145,90 @@ async def start_ai_processing_loop():
 
                         # Accumulate points into camera and zone heatmaps
                         if hasattr(worker, "last_annotated_frame") and worker.prev_centroids:
-                            # Reconstruct approximate bounding centers for heat mapping
                             fake_boxes = [[cx - 15, cy - 15, cx + 15, cy + 15, 0.85] for cx, cy in worker.prev_centroids]
                             heatmap_manager.accumulate_camera_boxes(cam.id, fake_boxes, cam.zone_id)
 
                         # Check anti-noise threshold using configured runtime crowd_threshold
-                        if (cam.density or 0.0) >= crowd_threshold and str(cam.risk).upper() in ["HIGH", "CRITICAL"]:
+                        is_over_threshold = (cam.density or 0.0) >= crowd_threshold or str(cam.risk).upper() in ["HIGH", "CRITICAL"]
+                        if is_over_threshold:
                             camera_surge_persistence[cam.id] = camera_surge_persistence.get(cam.id, 0) + 1
                         else:
                             camera_surge_persistence[cam.id] = max(0, camera_surge_persistence.get(cam.id, 0) - 1)
 
-                        # Trigger real AI Emergency Event when density exceeds threshold persistently
-                        if camera_surge_persistence.get(cam.id, 0) >= 4:
-                            existing_emg = db.query(EmergencyEventModel).filter(
-                                EmergencyEventModel.camera_id == cam.id,
-                                EmergencyEventModel.status != "RESOLVED"
-                            ).first()
+                        # Trigger real AI Emergency / Alert when threshold is sustained
+                        snap_density = float(cam.density or 0.0)
+                        snap_count = int(cam.count or 0)
+                        snap_location = str(cam.location or cam.name)
+                        snap_zone = str(cam.location or cam.name)
+                        snap_name = str(cam.name)
 
-                            if not existing_emg:
-                                snap_count = int(cam.count or 0)
-                                snap_density = float(cam.density or 0.0)
-                                snap_location = str(cam.location or cam.name)
-                                snap_zone = str(cam.location or cam.name)
-                                snap_name = str(cam.name)
-
-                                emg_id = f"emg-evt-{int(time.time() * 1000)}"
-                                inc_type = "CRITICAL CROWD SURGE" if snap_density >= 90.0 else "SEVERE OVERCROWDING"
-                                snap_reason = f"Automated AI Detection: Density reached {snap_density}% (Threshold: {crowd_threshold}%) with {snap_count} persons at {snap_name}. Awaiting Operator Dispatch Approval."
-
-                                new_emg = EmergencyEventModel(
-                                    id=emg_id,
-                                    event_id=cam.event_id,
-                                    camera_id=cam.id,
-                                    incident_type=inc_type,
-                                    severity="CRITICAL",
-                                    crowd_count=snap_count,
-                                    density_pct=snap_density,
-                                    occupancy_pct=snap_density,
-                                    location=snap_location,
-                                    zone=snap_zone,
-                                    reason=snap_reason,
-                                    status="EMERGENCY_REVIEW_REQUIRED",
-                                    created_at=datetime.utcnow()
-                                )
-                                db.add(new_emg)
-                                db.flush()
-
-                                # Stable alert deduplication: check for active alert for this camera
-                                existing_alert = db.query(AlertModel).filter(
-                                    AlertModel.camera == snap_name,
-                                    AlertModel.resolved == False
+                        if camera_surge_persistence.get(cam.id, 0) >= 3:
+                            # 1. Critical Emergency Event if density exceeds crowd_threshold or risk is CRITICAL
+                            if snap_density >= crowd_threshold or str(cam.risk).upper() == "CRITICAL":
+                                existing_emg = db.query(EmergencyEventModel).filter(
+                                    EmergencyEventModel.camera_id == cam.id,
+                                    EmergencyEventModel.status != "RESOLVED"
                                 ).first()
-                                if existing_alert:
-                                    existing_alert.description = f"Critical crowd density ({snap_density}%, {snap_count} detections) at {snap_location}. Awaiting operator review."
-                                    existing_alert.timestamp = datetime.now().strftime("%H:%M:%S")
-                                else:
-                                    db_alert = AlertModel(
-                                        id=f"alert-emg-{int(time.time() * 1000)}",
+
+                                if not existing_emg:
+                                    emg_id = f"emg-evt-{int(time.time() * 1000)}"
+                                    inc_type = "CRITICAL CROWD SURGE" if snap_density >= 90.0 else "SEVERE OVERCROWDING"
+                                    snap_reason = f"Automated AI Detection: Density reached {snap_density}% (Threshold: {crowd_threshold}%) with {snap_count} persons at {snap_name}. Awaiting Operator Dispatch Approval."
+
+                                    new_emg = EmergencyEventModel(
+                                        id=emg_id,
                                         event_id=cam.event_id,
-                                        title=f"🚨 EMERGENCY REVIEW REQUIRED: {inc_type}",
-                                        description=f"Critical crowd density ({snap_density}%, {snap_count} detections) at {snap_location}. Authorized operator review & dispatch approval required.",
-                                        level="critical",
-                                        timestamp=datetime.now().strftime("%H:%M:%S"),
-                                        zone=snap_location,
-                                        camera=snap_name,
-                                        resolved=False
+                                        camera_id=cam.id,
+                                        incident_type=inc_type,
+                                        severity="CRITICAL",
+                                        crowd_count=snap_count,
+                                        density_pct=snap_density,
+                                        occupancy_pct=snap_density,
+                                        location=snap_location,
+                                        zone=snap_zone,
+                                        reason=snap_reason,
+                                        status="EMERGENCY_REVIEW_REQUIRED",
+                                        created_at=datetime.utcnow()
                                     )
-                                    db.add(db_alert)
+                                    db.add(new_emg)
+
+                            # 2. Risk Alert (Critical or Warning)
+                            alert_lvl = "critical" if (snap_density >= crowd_threshold or str(cam.risk).upper() == "CRITICAL") else "warning"
+                            alert_title = f"🚨 CRITICAL OVERCROWDING: {snap_name}" if alert_lvl == "critical" else f"⚠️ HIGH CROWD DENSITY: {snap_name}"
+                            alert_desc = f"Observed density {snap_density}% ({snap_count} detections) at {snap_location}. Safety threshold: {crowd_threshold}%."
+
+                            existing_alert = db.query(AlertModel).filter(
+                                AlertModel.camera == snap_name,
+                                AlertModel.resolved == False
+                            ).first()
+                            if existing_alert:
+                                existing_alert.level = alert_lvl
+                                existing_alert.description = alert_desc
+                                existing_alert.timestamp = datetime.now().strftime("%H:%M:%S")
+                            else:
+                                db_alert = AlertModel(
+                                    id=f"alert-{int(time.time() * 1000)}",
+                                    event_id=cam.event_id,
+                                    title=alert_title,
+                                    description=alert_desc,
+                                    level=alert_lvl,
+                                    timestamp=datetime.now().strftime("%H:%M:%S"),
+                                    zone=snap_location,
+                                    camera=snap_name,
+                                    resolved=False
+                                )
+                                db.add(db_alert)
+                            db.commit()
+
+                        elif camera_surge_persistence.get(cam.id, 0) == 0 and str(cam.risk).upper() == "LOW":
+                            # Auto-recovery: mark alerts resolved when conditions return to safe low density
+                            active_alerts_for_cam = db.query(AlertModel).filter(
+                                AlertModel.camera == snap_name,
+                                AlertModel.resolved == False
+                            ).all()
+                            for al in active_alerts_for_cam:
+                                al.resolved = True
+                            if active_alerts_for_cam:
                                 db.commit()
 
                         # Persist periodic analytics snapshot
@@ -227,6 +244,7 @@ async def start_ai_processing_loop():
                             )
                             db.add(analytics_row)
                             db.commit()
+
 
             # 3. MULTI-SENSOR AREA INTELLIGENCE: Aggregate Camera -> Zone -> Venue
             # 3. MULTI-SENSOR AREA INTELLIGENCE: Aggregate Camera -> Zone -> Venue
@@ -366,6 +384,24 @@ async def start_ai_processing_loop():
             # Hardware runtime environment
             hardware_info = detector.get_runtime_engine_info()
 
+            # Authoritative event capacity lookup (prioritize active event over hardcoded defaults)
+            active_evt_cap = None
+            if analyzing_cams:
+                first_cam_evt = next((c.event_id for c in analyzing_cams if c.event_id), None)
+                if first_cam_evt:
+                    matched_evt = next((e for e in events if e.id == first_cam_evt), None)
+                    if matched_evt and matched_evt.capacity and matched_evt.capacity > 0:
+                        active_evt_cap = int(matched_evt.capacity)
+
+            if not active_evt_cap and events:
+                first_valid_evt = next((e for e in events if e.capacity and e.capacity > 0), None)
+                if first_valid_evt:
+                    active_evt_cap = int(first_valid_evt.capacity)
+
+            authoritative_total_capacity = active_evt_cap if active_evt_cap else (
+                sum(z["capacity"] for z in zone_telemetry) if zone_telemetry else 5000
+            )
+
             # Complete Area-Wide Telemetry Payload
             payload = {
                 "type": "TELEMETRY_UPDATE",
@@ -392,7 +428,7 @@ async def start_ai_processing_loop():
                     "total_count": total_estimated_occupancy,
                     "sensor_derived_count": total_raw_detections,
                     "estimated_area_count": total_estimated_occupancy,
-                    "total_capacity": sum(z["capacity"] for z in zone_telemetry) if zone_telemetry else 5000,
+                    "total_capacity": authoritative_total_capacity,
                     "average_density": round(avg_cam_density, 1),
                     "overall_risk": sys_risk_cat.lower(),
                     "high_risk_zones_count": sum(1 for z in zone_telemetry if str(z["risk_level"]).lower() in ["high", "critical"]),

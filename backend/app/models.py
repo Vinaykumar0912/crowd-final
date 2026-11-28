@@ -109,26 +109,45 @@ class SecurityStaffModel(Base):
     __tablename__ = "security_staff"
     
     id = Column(String(100), primary_key=True, index=True)
+    event_id = Column(String(100), index=True, nullable=True)
     name = Column(String(255), nullable=False)
+    role = Column(String(100), default="Security Guard", nullable=False)
     zone = Column(String(255), nullable=False)
+    organization = Column(String(255), nullable=True)
+    duty_status = Column(String(50), default="On Duty", nullable=False)
     is_online = Column(Boolean, default=True)
     mobile_status = Column(String(50), default="connected")
     battery = Column(Integer, default=100)
     phone = Column(String(50), nullable=False)
     avatar = Column(Text, nullable=True)
     status = Column(String(50), default="idle")
+    notes = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True)
+
 
 class InstructionLogModel(Base):
     __tablename__ = "instruction_logs"
     
     id = Column(String(100), primary_key=True, index=True)
+    event_id = Column(String(100), index=True, nullable=True)
     timestamp = Column(String(100), nullable=False)
     recipient = Column(String(255), nullable=False)
+    recipient_id = Column(String(100), nullable=True)
+    recipient_role = Column(String(100), nullable=True)
+    zone = Column(String(255), nullable=True)
+    camera_id = Column(String(100), nullable=True)
+    officer_name = Column(String(255), nullable=True)
+    officer_id = Column(Integer, nullable=True)
     type = Column(String(50), default="individual")
     priority = Column(String(50), default="normal")
     text = Column(Text, nullable=False)
+    status = Column(String(50), default="Internally Sent")
     delivery_status = Column(String(50), default="DELIVERED")
     read_status = Column(String(50), default="READ")
+    channel = Column(String(50), default="internal")
+    client_mutation_id = Column(String(100), index=True, nullable=True)
+    acknowledged_at = Column(String(100), nullable=True)
+
 
 class RecommendationModel(Base):
     __tablename__ = "recommendations"

@@ -46,6 +46,29 @@ def migrate_database():
         ("diversion_volume", "FLOAT NULL"),
         ("is_capacity_verified", "BOOLEAN DEFAULT 0")
     ]
+
+    staff_columns = [
+        ("event_id", "VARCHAR(100) NULL"),
+        ("role", "VARCHAR(100) DEFAULT 'Security Guard'"),
+        ("organization", "VARCHAR(255) NULL"),
+        ("duty_status", "VARCHAR(50) DEFAULT 'On Duty'"),
+        ("notes", "TEXT NULL"),
+        ("is_active", "BOOLEAN DEFAULT 1")
+    ]
+
+    instruction_columns = [
+        ("event_id", "VARCHAR(100) NULL"),
+        ("recipient_id", "VARCHAR(100) NULL"),
+        ("recipient_role", "VARCHAR(100) NULL"),
+        ("zone", "VARCHAR(255) NULL"),
+        ("camera_id", "VARCHAR(100) NULL"),
+        ("officer_name", "VARCHAR(255) NULL"),
+        ("officer_id", "INTEGER NULL"),
+        ("status", "VARCHAR(50) DEFAULT 'Internally Sent'"),
+        ("channel", "VARCHAR(50) DEFAULT 'internal'"),
+        ("client_mutation_id", "VARCHAR(100) NULL"),
+        ("acknowledged_at", "VARCHAR(100) NULL")
+    ]
     
     with engine.connect() as conn:
         # Migrate cameras table
@@ -125,6 +148,34 @@ def migrate_database():
                     print(f"[MIGRATION][INFO] Column '{col_name}' already exists in table 'recommendations'.")
                 else:
                     print(f"[MIGRATION][NOTICE] Column '{col_name}' check result: {e}")
+
+        # Migrate security_staff table
+        for col_name, col_def in staff_columns:
+            try:
+                conn.execute(text(f"ALTER TABLE security_staff ADD COLUMN {col_name} {col_def}"))
+                conn.commit()
+                print(f"[MIGRATION][SUCCESS] Added column '{col_name}' to table 'security_staff'.")
+            except Exception as e:
+                error_msg = str(e).lower()
+                if "duplicate column" in error_msg or "already exists" in error_msg or "1060" in error_msg:
+                    print(f"[MIGRATION][INFO] Column '{col_name}' already exists in table 'security_staff'.")
+                else:
+                    print(f"[MIGRATION][NOTICE] Column '{col_name}' check result: {e}")
+
+        # Migrate instruction_logs table
+        for col_name, col_def in instruction_columns:
+            try:
+                conn.execute(text(f"ALTER TABLE instruction_logs ADD COLUMN {col_name} {col_def}"))
+                conn.commit()
+                print(f"[MIGRATION][SUCCESS] Added column '{col_name}' to table 'instruction_logs'.")
+            except Exception as e:
+                error_msg = str(e).lower()
+                if "duplicate column" in error_msg or "already exists" in error_msg or "1060" in error_msg:
+                    print(f"[MIGRATION][INFO] Column '{col_name}' already exists in table 'instruction_logs'.")
+                else:
+                    print(f"[MIGRATION][NOTICE] Column '{col_name}' check result: {e}")
+
+
 
         # Backfill event_id for emergency_events from cameras
         try:

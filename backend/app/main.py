@@ -8,7 +8,7 @@ import logging
 from app.config import settings
 from app.database import engine, Base
 from app.migrate_db import migrate_database
-from app.routers import cameras, analytics, alerts, recommendations, events, reports, websocket, venue_map, emergency, staff, auth, settings as settings_router
+from app.routers import cameras, analytics, alerts, recommendations, events, reports, websocket, venue_map, emergency, staff, auth, heatmap, settings as settings_router
 
 # Create database tables automatically on startup and synchronize missing columns
 Base.metadata.create_all(bind=engine)
@@ -56,6 +56,7 @@ app.include_router(staff.router, prefix=settings.API_PREFIX)
 app.include_router(auth.router, prefix=settings.API_PREFIX)
 app.include_router(settings_router.router, prefix=settings.API_PREFIX)
 app.include_router(reports.router, prefix=settings.API_PREFIX)
+app.include_router(heatmap.router, prefix=settings.API_PREFIX)
 
 # Register WebSockets Router
 app.include_router(websocket.router)

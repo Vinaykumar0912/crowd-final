@@ -15,7 +15,7 @@ router = APIRouter(prefix="", tags=["Analytics & Status"])
 security = HTTPBearer(auto_error=False)
 
 def get_current_user_from_auth(auth: Optional[HTTPAuthorizationCredentials], db: Session) -> Optional[User]:
-    if not auth or not auth.credentials:
+    if not auth or not hasattr(auth, "credentials") or not auth.credentials:
         return None
     try:
         payload = decode_access_token(auth.credentials)
@@ -31,6 +31,8 @@ def get_live_status(
     auth: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: Session = Depends(get_db)
 ):
+    if not isinstance(event_id, str):
+        event_id = None
     user = get_current_user_from_auth(auth, db)
     target_event_id = event_id
 
@@ -98,6 +100,10 @@ def get_crowd_analysis(
     db: Session = Depends(get_db)
 ):
     """Fetch real crowd analytics query from MySQL crowd_analytics table without artificial multipliers."""
+    if not isinstance(camera_id, str):
+        camera_id = None
+    if not isinstance(event_id, str):
+        event_id = None
     user = get_current_user_from_auth(auth, db)
     target_event_id = event_id
 
@@ -185,7 +191,14 @@ def get_crowd_analysis(
             "hourly_trend": []
         }
 
-    total_count = active_cams[0].count if active_cams else (rows[0].count if rows else 0)
+    if camera_id and active_cams:
+        total_count = active_cams[0].count or 0
+    elif active_cams:
+        total_count = sum(c.count or 0 for c in active_cams)
+    elif rows:
+        total_count = rows[0].count or 0
+    else:
+        total_count = 0
 
     speeds = [r.speed_avg for r in rows if r.speed_avg is not None and r.speed_avg > 0]
     avg_speed = round(sum(speeds) / len(speeds), 1) if speeds else 0.0

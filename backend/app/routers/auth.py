@@ -5,7 +5,7 @@ from typing import Optional, List
 
 from app.database import get_db
 from app.models import User, EventModel, CameraModel
-from app.schemas import UserLogin, UserRegister, UserResponse, OnboardingStatusResponse, EventResponse, CameraResponse
+from app.schemas import UserLogin, UserRegister, UserResponse, OnboardingStatusResponse, EventResponse, CameraResponse, UserProfileUpdate
 from app.auth_utils import hash_password, verify_password, create_access_token, decode_access_token
 
 router = APIRouter(prefix="/auth", tags=["Authentication & Operators"])
@@ -176,6 +176,45 @@ def me(current_user: User = Depends(get_current_user)):
         "email": current_user.email,
         "name": current_user.name,
         "role": current_user.role
+    }
+
+@router.put("/profile")
+def update_profile(
+    data: UserProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Update profile details for the authenticated user."""
+    if data.name is not None:
+        trimmed = data.name.strip()
+        if len(trimmed) < 2:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Full name must be at least 2 characters long."
+            )
+        current_user.name = trimmed
+
+    if data.new_password:
+        if not data.current_password or not verify_password(data.current_password, current_user.hashed_password):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current password verification failed. Please enter your valid current password."
+            )
+        if len(data.new_password) < 8:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="New password must be at least 8 characters long."
+            )
+        current_user.hashed_password = hash_password(data.new_password)
+
+    db.commit()
+    db.refresh(current_user)
+    return {
+        "id": current_user.id,
+        "email": current_user.email,
+        "name": current_user.name,
+        "role": current_user.role,
+        "message": "Profile updated successfully."
     }
 
 @router.get("/onboarding-status", response_model=OnboardingStatusResponse)

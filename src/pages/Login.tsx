@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { Shield, Eye, EyeOff, Radio, Lock, Mail, CheckCircle2 } from 'lucide-react';
+import { Shield, Eye, EyeOff, Radio, Lock, Mail, CheckCircle2, ArrowLeft } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 import { useCrowdSystem } from '../context/CrowdSystemContext';
@@ -63,6 +63,17 @@ export const Login: React.FC = () => {
         transition={{ duration: 0.8 }}
         className="w-full max-w-[460px] cyber-glass-glow p-8 rounded-2xl border border-blue-500/20 relative z-10 space-y-6"
       >
+        {/* Back Link to Home */}
+        <div className="flex justify-start -mt-2 -mb-2">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-cyan-400 transition-colors font-medium"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Return to Public Home</span>
+          </Link>
+        </div>
+
         {/* Cyber Brand Logo */}
         <div className="flex flex-col items-center text-center space-y-2 select-none">
           <div className="p-3.5 rounded-2xl bg-cyan-950/40 border border-cyan-500/30 text-cyan-400 relative">

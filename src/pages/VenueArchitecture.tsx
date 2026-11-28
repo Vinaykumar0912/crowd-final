@@ -16,7 +16,11 @@ import {
   DoorOpen,
   Shield,
   Video,
-  Lock
+  Lock,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  Move
 } from 'lucide-react';
 
 export const VenueArchitecture: React.FC = () => {
@@ -42,6 +46,13 @@ export const VenueArchitecture: React.FC = () => {
   const [newPinType, setNewPinType] = useState<VenuePin['type']>('gate_entry');
   const [newPinLabel, setNewPinLabel] = useState('');
   const [isUploading, setIsUploading] = useState(false);
+
+  // Map-Only Zoom & Pan State
+  const [zoomLevel, setZoomLevel] = useState<number>(1.0);
+  const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [dragStart, setDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPlacingPin, setIsPlacingPin] = useState<boolean>(false);
 
   // Zone Management State
   const [showAddZoneModal, setShowAddZoneModal] = useState(false);
@@ -78,7 +89,35 @@ export const VenueArchitecture: React.FC = () => {
     }
   };
 
+  const handleZoomIn = () => setZoomLevel(prev => Math.min(3.5, Number((prev + 0.25).toFixed(2))));
+  const handleZoomOut = () => setZoomLevel(prev => Math.max(0.6, Number((prev - 0.25).toFixed(2))));
+  const handleResetZoom = () => {
+    setZoomLevel(1.0);
+    setPanOffset({ x: 0, y: 0 });
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (isPlacingPin) return;
+    if (e.button !== 0) return;
+    setIsDragging(true);
+    setDragStart({ x: e.clientX - panOffset.x, y: e.clientY - panOffset.y });
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!isDragging || isPlacingPin) return;
+    setPanOffset({
+      x: e.clientX - dragStart.x,
+      y: e.clientY - dragStart.y
+    });
+  };
+
+  const handleMouseUp = () => {
+    setIsDragging(false);
+  };
+
   const handleMapClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Only open pin modal if in explicit pin placement mode
+    if (!isPlacingPin) return;
     if (!mapContainerRef.current) return;
     const rect = mapContainerRef.current.getBoundingClientRect();
     const clickX = e.clientX - rect.left;
@@ -90,6 +129,7 @@ export const VenueArchitecture: React.FC = () => {
     setClickCoords({ x: xPercent, y: yPercent });
     setNewPinLabel('');
     setShowAddPinModal(true);
+    setIsPlacingPin(false);
   };
 
   const handleSavePin = async (e: React.FormEvent) => {
@@ -183,93 +223,188 @@ export const VenueArchitecture: React.FC = () => {
       {/* If Map Image is Uploaded, Show Controls & Side-by-Side Views */}
       {venueMap.url ? (
         <>
-          {/* Map Controls Toolbar */}
+          {/* Map Controls Toolbar Above Map */}
           <GlassCard className="p-4 flex flex-wrap items-center justify-between gap-4 text-xs font-mono">
-            {/* Pin Category Filter */}
-            <div className="flex items-center gap-2">
-              <span className="text-slate-500 uppercase text-[10px]">Filter Markers:</span>
-              <select
-                value={selectedPinType}
-                onChange={(e) => setSelectedPinType(e.target.value)}
-                className="px-3 py-1.5 rounded-lg bg-slate-950 border border-cyber-border text-white text-xs focus:outline-none"
+            {/* Left: Explicit Action Buttons & Filter */}
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Explicit Button: Add Marker Pin directly */}
+              <button
+                onClick={() => {
+                  setClickCoords({ x: 50, y: 50 });
+                  setShowAddPinModal(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs uppercase tracking-wider flex items-center gap-2 transition-all shadow-[0_0_12px_rgba(6,182,212,0.3)] cursor-pointer"
               >
-                <option value="all">All Overlay Markers ({venueMap.pins.length})</option>
-                <option value="gate_entry">Entry Gates</option>
-                <option value="gate_exit">Exit Gates</option>
-                <option value="emergency_exit">Emergency Exits</option>
-                <option value="security">Security Command</option>
-                <option value="medical">Medical Booths</option>
-                <option value="fire">Fire Equipment</option>
-                <option value="restricted">Restricted Zones</option>
-                <option value="camera">Camera Positions</option>
-              </select>
+                <Plus className="w-4 h-4" />
+                <span>Add Marker Pin</span>
+              </button>
+
+              {/* Pin On Map Mode Toggle */}
+              <button
+                onClick={() => setIsPlacingPin(!isPlacingPin)}
+                className={`px-3 py-2 rounded-xl border font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer ${
+                  isPlacingPin
+                    ? 'bg-amber-500 text-slate-950 border-amber-400 font-extrabold animate-pulse'
+                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-cyan-500/50'
+                }`}
+                title="Click anywhere on the map to place a pin"
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                <span>{isPlacingPin ? 'Click Map To Place' : 'Target Pin Position'}</span>
+              </button>
+
+              {/* Pin Category Filter */}
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500 uppercase text-[10px]">Filter:</span>
+                <select
+                  value={selectedPinType}
+                  onChange={(e) => setSelectedPinType(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-cyber-border text-white text-xs focus:outline-none"
+                >
+                  <option value="all">All Overlay Markers ({venueMap.pins.length})</option>
+                  <option value="gate_entry">Entry Gates</option>
+                  <option value="gate_exit">Exit Gates</option>
+                  <option value="emergency_exit">Emergency Exits</option>
+                  <option value="security">Security Command</option>
+                  <option value="medical">Medical Booths</option>
+                  <option value="fire">Fire Equipment</option>
+                  <option value="restricted">Restricted Zones</option>
+                  <option value="camera">Camera Positions</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Right: Map-Only Zoom & Pan Controls */}
+            <div className="flex items-center gap-2 bg-slate-950 p-1.5 rounded-xl border border-cyber-border">
+              <button
+                onClick={handleZoomIn}
+                disabled={zoomLevel >= 3.5}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-cyan-400 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer border border-transparent hover:border-cyan-500/40"
+                title="Zoom In (+)"
+              >
+                <ZoomIn className="w-4 h-4" />
+                <span className="hidden sm:inline">Zoom In</span>
+              </button>
+              <button
+                onClick={handleZoomOut}
+                disabled={zoomLevel <= 0.6}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-cyan-400 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer border border-transparent hover:border-cyan-500/40"
+                title="Zoom Out (−)"
+              >
+                <ZoomOut className="w-4 h-4" />
+                <span className="hidden sm:inline">Zoom Out</span>
+              </button>
+              <button
+                onClick={handleResetZoom}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 font-semibold text-xs flex items-center gap-1.5 transition-all cursor-pointer border border-transparent hover:border-slate-700"
+                title="Reset View (100%)"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset ({Math.round(zoomLevel * 100)}%)</span>
+              </button>
             </div>
           </GlassCard>
 
           {/* Architectural Blueprint & Pin Markers */}
           <div className="w-full">
-            
-            {/* Left: Uploaded Venue Map Blueprint & Pins */}
             <GlassCard className="p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <h3 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                <div className="flex items-center gap-2">
                   <Crosshair className="w-4 h-4 text-cyan-400" />
-                  <span>Uploaded Map: {currentEventObj.title}</span>
-                </h3>
-                <span className="text-[10px] font-mono text-cyan-400 font-bold">CLICK MAP TO ADD PIN</span>
+                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+                    Uploaded Blueprint: {currentEventObj.title}
+                  </h3>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] font-mono text-slate-400">
+                  {isPlacingPin ? (
+                    <span className="text-amber-400 font-bold animate-pulse flex items-center gap-1">
+                      <Crosshair className="w-3.5 h-3.5" /> CLICK ANYWHERE ON MAP TO PLACE PIN
+                    </span>
+                  ) : (
+                    <span className="text-slate-500 hidden sm:inline flex items-center gap-1">
+                      <Move className="w-3.5 h-3.5" /> Drag to pan map · Scroll wheel to zoom
+                    </span>
+                  )}
+                </div>
               </div>
 
+              {/* Bounded Viewport for Map Zoom & Pan */}
               <div 
                 ref={mapContainerRef}
                 onClick={handleMapClick}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                onMouseLeave={handleMouseUp}
+                onWheel={(e) => {
+                  e.preventDefault();
+                  if (e.deltaY < 0) handleZoomIn();
+                  else handleZoomOut();
+                }}
                 style={{ aspectRatio: '3 / 2' }}
-                className="relative w-full aspect-[3/2] rounded-xl overflow-hidden border border-slate-800 bg-slate-950 cursor-crosshair group shadow-inner flex items-center justify-center"
+                className={`relative w-full aspect-[3/2] rounded-xl overflow-hidden border border-slate-800 bg-slate-950 select-none shadow-inner flex items-center justify-center ${
+                  isPlacingPin ? 'cursor-crosshair' : (zoomLevel > 1 ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default')
+                }`}
               >
-                {/* Uploaded Venue Map Image */}
-                <img 
-                  src={venueMap.url} 
-                  alt="Uploaded Venue Map" 
-                  style={{ width: '100%', height: 'auto', objectFit: 'contain' }}
-                  className="w-full h-auto object-contain filter contrast-110"
-                />
+                {/* Scaled & Translated Map Layer */}
+                <div
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    position: 'relative',
+                    transform: `scale(${zoomLevel}) translate(${panOffset.x / zoomLevel}px, ${panOffset.y / zoomLevel}px)`,
+                    transformOrigin: 'center center',
+                    transition: isDragging ? 'none' : 'transform 0.12s ease-out'
+                  }}
+                  className="flex items-center justify-center pointer-events-auto"
+                >
+                  {/* Uploaded Venue Map Image */}
+                  <img 
+                    src={venueMap.url} 
+                    alt="Uploaded Venue Map" 
+                    draggable={false}
+                    style={{ width: '100%', height: 'auto', objectFit: 'contain' }}
+                    className="w-full h-auto object-contain filter contrast-110 pointer-events-none select-none"
+                  />
 
-                {/* Subtle Grid Overlay */}
-                <div className="absolute inset-0 bg-[linear-gradient(rgba(6,182,212,0.08)_1px,transparent_1px),linear-gradient(90deg,rgba(6,182,212,0.08)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none" />
+                  {/* Subtle Grid Overlay */}
+                  <div className="absolute inset-0 bg-[linear-gradient(rgba(6,182,212,0.08)_1px,transparent_1px),linear-gradient(90deg,rgba(6,182,212,0.08)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none" />
 
-                {/* Relative Percentage Overlay Pins */}
-                {filteredPins.map((pin) => (
-                  <div 
-                    key={pin.id}
-                    style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                    onClick={(e) => e.stopPropagation()}
-                    className="absolute -translate-x-1/2 -translate-y-1/2 z-20 group/pin"
-                  >
-                    <div className={`px-2.5 py-1 rounded-full text-[10px] font-bold shadow-xl flex items-center gap-1.5 transition-transform group-hover/pin:scale-110 border border-white/20 ${getPinBadge(pin.type)}`}>
-                      <MapPin className="w-3 h-3" />
-                      <span>{pin.label}</span>
-                      <button
-                        onClick={() => deleteVenuePin(pin.id)}
-                        className="ml-1 hover:text-red-300 opacity-80 hover:opacity-100 transition-opacity"
-                        title="Delete Pin"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                  {/* Relative Percentage Overlay Pins */}
+                  {filteredPins.map((pin) => (
+                    <div 
+                      key={pin.id}
+                      style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute -translate-x-1/2 -translate-y-1/2 z-20 group/pin"
+                    >
+                      <div className={`px-2.5 py-1 rounded-full text-[10px] font-bold shadow-xl flex items-center gap-1.5 transition-transform group-hover/pin:scale-110 border border-white/20 ${getPinBadge(pin.type)}`}>
+                        <MapPin className="w-3 h-3" />
+                        <span>{pin.label}</span>
+                        <button
+                          onClick={() => deleteVenuePin(pin.id)}
+                          className="ml-1 hover:text-red-300 opacity-80 hover:opacity-100 transition-opacity"
+                          title="Delete Pin"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
 
-                {/* Active Emergency Marker */}
-                {activeEmergencyEvent && (
-                  <div 
-                    style={{ left: '50%', top: '50%' }}
-                    className="absolute -translate-x-1/2 -translate-y-1/2 z-30 animate-pulse"
-                  >
-                    <div className="px-3 py-1.5 rounded-full text-xs font-black shadow-2xl flex items-center gap-2 bg-red-600 text-white border-2 border-red-300 animate-bounce">
-                      <Siren className="w-4 h-4 text-white" />
-                      <span>🚨 EMERGENCY: {activeEmergencyEvent.incident_type} ({activeEmergencyEvent.location})</span>
+                  {/* Active Emergency Marker */}
+                  {activeEmergencyEvent && (
+                    <div 
+                      style={{ left: '50%', top: '50%' }}
+                      className="absolute -translate-x-1/2 -translate-y-1/2 z-30 animate-pulse"
+                    >
+                      <div className="px-3 py-1.5 rounded-full text-xs font-black shadow-2xl flex items-center gap-2 bg-red-600 text-white border-2 border-red-300 animate-bounce">
+                        <Siren className="w-4 h-4 text-white" />
+                        <span>🚨 EMERGENCY: {activeEmergencyEvent.incident_type} ({activeEmergencyEvent.location})</span>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </GlassCard>
           </div>

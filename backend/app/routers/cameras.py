@@ -64,6 +64,53 @@ def get_cameras(
         query = query.filter(CameraModel.event_id == target_event_id)
     return query.all()
 
+@router.get("/diagnostics")
+def get_pipeline_diagnostics(
+    event_id: Optional[str] = None,
+    since_id: int = 0,
+    auth: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    db: Session = Depends(get_db)
+):
+    """
+    Returns live parallel video capture and batched YOLO inference diagnostics snapshot.
+    Enforces authentication and event-level isolation. Read-only without modifying processing state.
+    """
+    user = get_current_user_from_auth(auth, db)
+    target_event_id = event_id
+
+    if user and event_id:
+        evt = db.query(EventModel).filter(EventModel.id == event_id).first()
+        if evt and evt.manager_id and evt.manager_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: You cannot read diagnostics for an event owned by another account."
+            )
+    elif not target_event_id and user:
+        evt = db.query(EventModel).filter(EventModel.manager_id == user.id).first()
+        if evt:
+            target_event_id = evt.id
+
+    # Build camera metadata lookup for human-readable labels
+    cam_meta = {}
+    query = db.query(CameraModel)
+    if target_event_id:
+        query = query.filter(CameraModel.event_id == target_event_id)
+    cams = query.all()
+    for c in cams:
+        cam_meta[c.id] = {
+            "name": c.name,
+            "location": c.location,
+            "zone_id": c.zone_id
+        }
+
+    from app.ai.diagnostics import pipeline_diagnostics
+    snapshot = pipeline_diagnostics.get_snapshot(
+        event_id=target_event_id,
+        since_event_id=since_id,
+        cam_metadata_map=cam_meta
+    )
+    return snapshot
+
 @router.get("/get/{cam_id}", response_model=CameraResponse)
 @router.get("/{cam_id}", response_model=CameraResponse)
 def get_single_camera(
@@ -294,7 +341,7 @@ def stream_camera_video(
                 detail=f"Camera preview stream is managed by the ingestion owner process ({owner_str}). Follower API workers cannot start local camera ingestion workers."
             )
         worker = stream_manager.get_or_create_worker(
-            cam_id, cam.rtsp_url, cam.source_type or "video", cam.capacity or 200
+            cam_id, cam.rtsp_url, cam.source_type or "video", cam.capacity or 200, cam.event_id
         )
 
     def generate_frames():
@@ -305,11 +352,17 @@ def stream_camera_video(
                 break
             if worker.last_annotated_frame is not None and worker.frame_seq != last_seq:
                 last_seq = worker.frame_seq
-                ret, jpeg = cv2.imencode('.jpg', worker.last_annotated_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                frame_to_stream = worker.last_annotated_frame
+                # High-efficiency streaming: downscale frames wider than 1280 to save CPU
+                if frame_to_stream.shape[1] > 1280:
+                    scale = 1280.0 / frame_to_stream.shape[1]
+                    new_h = int(frame_to_stream.shape[0] * scale)
+                    frame_to_stream = cv2.resize(frame_to_stream, (1280, new_h), interpolation=cv2.INTER_AREA)
+                ret, jpeg = cv2.imencode('.jpg', frame_to_stream, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                 if ret:
                     yield (b'--frame\r\n'
                            b'Content-Type: image/jpeg\r\n\r\n' + jpeg.tobytes() + b'\r\n')
-            time.sleep(min(0.015, target_delay / 2.0))
+            time.sleep(min(0.020, target_delay * 0.6))
 
     return StreamingResponse(generate_frames(), media_type="multipart/x-mixed-replace; boundary=frame")
 
@@ -347,7 +400,7 @@ def analyze_camera(
         if worker:
             worker.resume()
         else:
-            stream_manager.get_or_create_worker(cam_id, cam.rtsp_url, cam.source_type, cam.capacity)
+            stream_manager.get_or_create_worker(cam_id, cam.rtsp_url, cam.source_type, cam.capacity, cam.event_id)
 
     db.commit()
     db.refresh(cam)
@@ -391,7 +444,7 @@ def control_camera_playback(
             if worker:
                 worker.resume()
             else:
-                stream_manager.get_or_create_worker(cam_id, cam.rtsp_url, cam.source_type, cam.capacity)
+                stream_manager.get_or_create_worker(cam_id, cam.rtsp_url, cam.source_type, cam.capacity, cam.event_id)
 
     elif action == "pause":
         cam.playback_status = "paused"
@@ -417,7 +470,7 @@ def control_camera_playback(
         if ingestion_coordinator.is_owner:
             if worker:
                 worker.stop()
-            stream_manager.get_or_create_worker(cam_id, cam.rtsp_url, cam.source_type, cam.capacity)
+            stream_manager.get_or_create_worker(cam_id, cam.rtsp_url, cam.source_type, cam.capacity, cam.event_id)
 
     db.commit()
     db.refresh(cam)

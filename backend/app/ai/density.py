@@ -72,11 +72,13 @@ class CrowdDensityEvaluator:
         """
         Calculates occupancy density percentage: (Detected People / Configured Capacity) * 100
         Explicit formula without arbitrary multipliers.
+        Safely handles non-positive capacity and preserves genuine overcapacity (>100%).
         """
-        if capacity <= 0:
+        if capacity is None or capacity <= 0:
             return 0.0
-        density_pct = (count / float(capacity)) * 100.0
-        return round(min(100.0, max(0.0, density_pct)), 1)
+        safe_count = max(0, int(count)) if count is not None else 0
+        density_pct = (safe_count / float(capacity)) * 100.0
+        return round(max(0.0, density_pct), 1)
 
     @staticmethod
     def calculate_zone_density(zone_count: int, zone_capacity: int) -> float:

@@ -199,7 +199,12 @@ def generate_pdf_report(
 
         # 5. Emergency Management Log
         check_page_break(80)
-        emgs = db.query(EmergencyEventModel).order_by(EmergencyEventModel.created_at.desc()).limit(4).all()
+        emgs_query = db.query(EmergencyEventModel)
+        if target_cam:
+            emgs_query = emgs_query.filter(EmergencyEventModel.camera_id == target_cam.id)
+        elif evt:
+            emgs_query = emgs_query.filter(EmergencyEventModel.event_id == evt.id)
+        emgs = emgs_query.order_by(EmergencyEventModel.created_at.desc()).limit(4).all()
         p.setFont("Helvetica-Bold", 12)
         p.drawString(50, y, f"5. Emergency Crisis Log ({len(emgs)} incidents)")
         y -= 16

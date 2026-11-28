@@ -11,8 +11,13 @@ import {
   Shield,
   Siren,
   CheckCheck,
+  CheckCircle,
   Building,
-  UserCheck
+  UserCheck,
+  AlertTriangle,
+  X,
+  Send,
+  Loader2
 } from 'lucide-react';
 import { GlassCard } from '../components/GlassCard';
 
@@ -22,6 +27,7 @@ export const EmergencyDashboard: React.FC = () => {
     activeEmergencyDispatches, 
     updateEmergencyEventStatus, 
     approveEmergencyDispatch,
+    dispatchEmergencyService,
     triggerEmergency, 
     cameras, 
     activeCameraId 
@@ -32,6 +38,59 @@ export const EmergencyDashboard: React.FC = () => {
   const camLocation = activeEmergencyEvent ? activeEmergencyEvent.location : (activeCam?.location || 'Uploaded Video Source');
 
   const [simulating, setSimulating] = useState(false);
+
+  // Dispatch Confirmation Modal State
+  const [dispatchModal, setDispatchModal] = useState<{
+    isOpen: boolean;
+    serviceType: string;
+    serviceLabel: string;
+  } | null>(null);
+  const [selectedStation, setSelectedStation] = useState('');
+  const [dispatchNotes, setDispatchNotes] = useState('');
+  const [isDispatching, setIsDispatching] = useState(false);
+  const [dispatchOutcome, setDispatchOutcome] = useState<{ success: boolean; message: string; data?: any } | null>(null);
+
+  const handleOpenDispatchDialog = (serviceType: string, serviceLabel: string) => {
+    let defaultStation = 'On-Site Rapid Response Team';
+    if (serviceType === 'medical') defaultStation = 'Station 4 - City General EMS Unit (Nearest)';
+    else if (serviceType === 'fire') defaultStation = 'Engine Company 12 - Metro Fire Command (Nearest)';
+    else if (serviceType === 'police') defaultStation = 'Precinct 3 - Rapid Tactical Unit';
+    else if (serviceType === 'security') defaultStation = 'Security Squad Charlie - Gate & Concourse Patrol';
+
+    setSelectedStation(defaultStation);
+    setDispatchNotes(`Precautionary rapid deployment to ${camLocation}.`);
+    setDispatchOutcome(null);
+    setDispatchModal({
+      isOpen: true,
+      serviceType,
+      serviceLabel
+    });
+  };
+
+  const handleConfirmDispatch = async () => {
+    if (!dispatchModal) return;
+    setIsDispatching(true);
+    setDispatchOutcome(null);
+    try {
+      const res = await dispatchEmergencyService(
+        dispatchModal.serviceType,
+        selectedStation,
+        dispatchNotes
+      );
+      setDispatchOutcome({
+        success: true,
+        message: res.message || `${dispatchModal.serviceLabel} dispatch transmitted and recorded in system audit logs.`,
+        data: res
+      });
+    } catch (err: any) {
+      setDispatchOutcome({
+        success: false,
+        message: err.message || 'Dispatch transmission failed. Please verify system connection and retry.'
+      });
+    } finally {
+      setIsDispatching(false);
+    }
+  };
 
   const handleSimulate = async (type: string) => {
     setSimulating(true);
@@ -248,10 +307,19 @@ export const EmergencyDashboard: React.FC = () => {
                     <span className="text-[10px] text-slate-500">Location: {camLocation}</span>
                   </div>
                 </div>
-                <span className={`text-[10px] font-bold px-2 py-1 rounded uppercase
-                  ${getServiceDispatch('medical') ? 'bg-green-950 text-green-400 border border-green-500/30' : 'bg-slate-900 text-slate-500'}`}>
-                  {getServiceDispatch('medical') ? 'DISPATCHED' : 'READY'}
-                </span>
+                {getServiceDispatch('medical') ? (
+                  <span className="text-[10px] font-bold px-2.5 py-1 rounded bg-green-950 text-green-400 border border-green-500/30 uppercase flex items-center gap-1">
+                    <CheckCircle className="w-3 h-3 text-green-400" /> DISPATCHED
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => handleOpenDispatchDialog('medical', 'Ambulance / Medical Response')}
+                    disabled={isDispatching}
+                    className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-extrabold text-[10px] uppercase tracking-wider transition-all shadow-[0_0_12px_rgba(239,68,68,0.4)] flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>READY → DISPATCH</span>
+                  </button>
+                )}
               </div>
 
               {/* Fire & Rescue */}
@@ -263,10 +331,19 @@ export const EmergencyDashboard: React.FC = () => {
                     <span className="text-[10px] text-slate-500">Location: {camLocation}</span>
                   </div>
                 </div>
-                <span className={`text-[10px] font-bold px-2 py-1 rounded uppercase
-                  ${getServiceDispatch('fire') ? 'bg-green-950 text-green-400 border border-green-500/30' : 'bg-slate-900 text-slate-500'}`}>
-                  {getServiceDispatch('fire') ? 'DISPATCHED' : 'READY'}
-                </span>
+                {getServiceDispatch('fire') ? (
+                  <span className="text-[10px] font-bold px-2.5 py-1 rounded bg-green-950 text-green-400 border border-green-500/30 uppercase flex items-center gap-1">
+                    <CheckCircle className="w-3 h-3 text-green-400" /> DISPATCHED
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => handleOpenDispatchDialog('fire', 'Fire & Rescue Service')}
+                    disabled={isDispatching}
+                    className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white font-extrabold text-[10px] uppercase tracking-wider transition-all shadow-[0_0_12px_rgba(249,115,22,0.4)] flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>READY → DISPATCH</span>
+                  </button>
+                )}
               </div>
 
               {/* Police */}
@@ -278,10 +355,19 @@ export const EmergencyDashboard: React.FC = () => {
                     <span className="text-[10px] text-slate-500">Location: {camLocation}</span>
                   </div>
                 </div>
-                <span className={`text-[10px] font-bold px-2 py-1 rounded uppercase
-                  ${getServiceDispatch('police') ? 'bg-green-950 text-green-400 border border-green-500/30' : 'bg-slate-900 text-slate-500'}`}>
-                  {getServiceDispatch('police') ? 'DISPATCHED' : 'READY'}
-                </span>
+                {getServiceDispatch('police') ? (
+                  <span className="text-[10px] font-bold px-2.5 py-1 rounded bg-green-950 text-green-400 border border-green-500/30 uppercase flex items-center gap-1">
+                    <CheckCircle className="w-3 h-3 text-green-400" /> DISPATCHED
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => handleOpenDispatchDialog('police', 'Police Response Unit')}
+                    disabled={isDispatching}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-extrabold text-[10px] uppercase tracking-wider transition-all shadow-[0_0_12px_rgba(59,130,246,0.4)] flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>READY → DISPATCH</span>
+                  </button>
+                )}
               </div>
 
               {/* On-Site Security */}
@@ -295,10 +381,19 @@ export const EmergencyDashboard: React.FC = () => {
                     </span>
                   </div>
                 </div>
-                <span className={`text-[10px] font-bold px-2 py-1 rounded uppercase
-                  ${getServiceDispatch('security') ? 'bg-green-950 text-green-400 border border-green-500/30' : 'bg-slate-900 text-slate-500'}`}>
-                  {getServiceDispatch('security') ? 'DISPATCHED' : 'READY'}
-                </span>
+                {getServiceDispatch('security') ? (
+                  <span className="text-[10px] font-bold px-2.5 py-1 rounded bg-green-950 text-green-400 border border-green-500/30 uppercase flex items-center gap-1">
+                    <CheckCircle className="w-3 h-3 text-green-400" /> DISPATCHED
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => handleOpenDispatchDialog('security', 'On-Site Security Squad')}
+                    disabled={isDispatching}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-extrabold text-[10px] uppercase tracking-wider transition-all shadow-[0_0_12px_rgba(6,182,212,0.4)] flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>READY → DISPATCH</span>
+                  </button>
+                )}
               </div>
 
               {/* Emergency Control Room */}
@@ -360,6 +455,185 @@ export const EmergencyDashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Emergency Service Dispatch Authorization & Confirmation Modal */}
+      {dispatchModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-fade-in font-mono select-none">
+          <div className="w-full max-w-lg cyber-glass p-6 border-2 border-red-500/50 rounded-2xl space-y-4 shadow-[0_0_40px_rgba(239,68,68,0.3)]">
+            
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-red-950/60 pb-3">
+              <div className="flex items-center gap-2">
+                <Siren className="w-5 h-5 text-red-500 animate-pulse" />
+                <h3 className="text-sm uppercase tracking-wider font-extrabold text-white">
+                  Confirm Emergency Unit Dispatch
+                </h3>
+              </div>
+              <button 
+                onClick={() => setDispatchModal(null)} 
+                disabled={isDispatching}
+                className="text-slate-400 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Incident & Dispatch Context Summary */}
+            <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-900 space-y-2 text-xs">
+              <div className="flex justify-between items-center border-b border-slate-900 pb-2">
+                <span className="text-[10px] text-slate-500 uppercase font-bold">Selected Service:</span>
+                <span className="text-white font-bold text-xs">{dispatchModal.serviceLabel}</span>
+              </div>
+              <div className="flex justify-between items-center border-b border-slate-900 pb-2">
+                <span className="text-[10px] text-slate-500 uppercase font-bold">Target Location / Sector:</span>
+                <span className="text-cyan-400 font-bold text-xs">{camLocation}</span>
+              </div>
+              <div className="flex justify-between items-center border-b border-slate-900 pb-2">
+                <span className="text-[10px] text-slate-500 uppercase font-bold">Linked Camera Feeds:</span>
+                <span className="text-slate-300 font-medium text-xs">{camName}</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] text-slate-500 uppercase font-bold">Current Alert Context:</span>
+                <span className="text-yellow-400 font-bold text-xs truncate max-w-[240px]">
+                  {activeEmergencyEvent ? activeEmergencyEvent.incident_type : 'Operator Precautionary Response'}
+                </span>
+              </div>
+            </div>
+
+            {/* Station Selection */}
+            <div className="space-y-1 text-xs">
+              <label className="text-[10px] text-slate-400 uppercase font-bold">
+                Assigned Responding Station / Tactical Unit:
+              </label>
+              <select
+                value={selectedStation}
+                onChange={(e) => setSelectedStation(e.target.value)}
+                disabled={isDispatching}
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-cyber-border text-white text-xs focus:outline-none focus:border-cyan-500"
+              >
+                {dispatchModal.serviceType === 'medical' && (
+                  <>
+                    <option value="Station 4 - City General EMS Unit (Nearest)">Station 4 - City General EMS Unit (Nearest - 1.2 km)</option>
+                    <option value="On-Site Medical Booth Alpha">On-Site Medical Booth Alpha (Venue Concourse)</option>
+                    <option value="Metropolitan Trauma Dispatch Hub">Metropolitan Trauma Dispatch Hub</option>
+                  </>
+                )}
+                {dispatchModal.serviceType === 'fire' && (
+                  <>
+                    <option value="Engine Company 12 - Metro Fire Command (Nearest)">Engine Company 12 - Metro Fire Command (Nearest - 2.0 km)</option>
+                    <option value="Venue Internal Fire Suppression Unit">Venue Internal Fire Suppression Unit (Gate 2)</option>
+                    <option value="District Hazmat & Ladder Battalion">District Hazmat & Ladder Battalion</option>
+                  </>
+                )}
+                {dispatchModal.serviceType === 'police' && (
+                  <>
+                    <option value="Precinct 3 - Rapid Tactical Unit">Precinct 3 - Rapid Tactical Unit (Nearest - 0.8 km)</option>
+                    <option value="Venue Law Enforcement Taskforce">Venue Law Enforcement Taskforce</option>
+                    <option value="City Traffic & Perimeter Control">City Traffic & Perimeter Control</option>
+                  </>
+                )}
+                {dispatchModal.serviceType === 'security' && (
+                  <>
+                    <option value="Security Squad Charlie - Gate & Concourse Patrol">Security Squad Charlie - Gate & Concourse Patrol</option>
+                    <option value="VIP & Perimeter Squad Alpha">VIP & Perimeter Squad Alpha</option>
+                    <option value="Central Control Room Response Unit">Central Control Room Response Unit</option>
+                  </>
+                )}
+              </select>
+            </div>
+
+            {/* Dispatch Notes / Operator Message */}
+            <div className="space-y-1 text-xs">
+              <label className="text-[10px] text-slate-400 uppercase font-bold">
+                Operator Dispatch Message / Routing Notes:
+              </label>
+              <input
+                type="text"
+                value={dispatchNotes}
+                onChange={(e) => setDispatchNotes(e.target.value)}
+                disabled={isDispatching}
+                placeholder="e.g. Rapid deployment via North Gate access corridor."
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-cyber-border text-white text-xs focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            {/* Real-World Safety Audit Notice (Honest Disclosure) */}
+            <div className="p-3 rounded-lg bg-yellow-950/40 border border-yellow-500/40 flex items-start gap-2.5 text-[11px] text-yellow-200/90 leading-relaxed">
+              <AlertTriangle className="w-4 h-4 text-yellow-400 flex-shrink-0 mt-0.5" />
+              <div>
+                <strong className="text-yellow-400 font-bold block uppercase text-[10px]">REAL-WORLD SAFETY DISCLOSURE</strong>
+                <span>
+                  This action records an authenticated operational dispatch record in the internal surveillance database and notifies on-site personnel. No public carrier 911/PSAP line is dialed automatically. In life-threatening emergencies, call emergency services directly.
+                </span>
+              </div>
+            </div>
+
+            {/* Result Outcome Display */}
+            {dispatchOutcome && (
+              <div className={`p-3 rounded-lg border text-xs leading-relaxed flex items-center gap-2 ${
+                dispatchOutcome.success 
+                  ? 'bg-green-950/60 border-green-500/50 text-green-300' 
+                  : 'bg-red-950/60 border-red-500/50 text-red-300'
+              }`}>
+                {dispatchOutcome.success ? (
+                  <CheckCircle className="w-4 h-4 text-green-400 flex-shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <span className="font-bold block uppercase text-[10px]">
+                    {dispatchOutcome.success ? 'Dispatch Confirmed & Persisted' : 'Dispatch Failed'}
+                  </span>
+                  <span>{dispatchOutcome.message}</span>
+                </div>
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="flex gap-2 pt-2 border-t border-slate-900">
+              {dispatchOutcome?.success ? (
+                <button
+                  type="button"
+                  onClick={() => setDispatchModal(null)}
+                  className="w-full py-2.5 rounded-lg bg-green-600 hover:bg-green-500 text-white font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+                >
+                  Done
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleConfirmDispatch}
+                    disabled={isDispatching}
+                    className="flex-1 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider transition-all shadow-[0_0_15px_rgba(239,68,68,0.4)] flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {isDispatching ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Transmitting Dispatch...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-4 h-4" />
+                        <span>Authorize & Transmit Dispatch</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDispatchModal(null)}
+                    disabled={isDispatching}
+                    className="py-2.5 px-4 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </>
+              )}
+            </div>
+
+          </div>
+        </div>
+      )}
     </div>
   );
 };

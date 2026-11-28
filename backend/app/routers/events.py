@@ -99,6 +99,17 @@ def create_event(
     db: Session = Depends(get_db)
 ):
     """Create event record in database and associate with authenticated manager."""
+    if evt.capacity <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Venue capacity must be a positive whole number greater than 0."
+        )
+    if evt.capacity > 1000000:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Venue capacity exceeds maximum allowed limit (1,000,000)."
+        )
+
     evt_id = f"evt-{int(time.time() * 1000)}"
     user = get_current_user_from_auth(auth, db)
     assigned_manager_id = evt.manager_id if evt.manager_id is not None else (user.id if user else None)
@@ -122,7 +133,7 @@ def create_event(
         risk=evt.risk or "medium",
         start_time=evt.start_time or "08:00 AM",
         end_time=evt.end_time or "08:00 PM",
-        limits=evt.limits or int(evt.capacity * 0.85),
+        limits=evt.limits if (evt.limits and evt.limits > 0) else int(evt.capacity * 0.85),
         map_url=evt.map_url
     )
     db.add(db_evt)
@@ -137,7 +148,7 @@ def update_event(
     auth: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: Session = Depends(get_db)
 ):
-    """Update event attributes."""
+    """Update event attributes with validation."""
     evt = db.query(EventModel).filter(EventModel.id == evt_id).first()
     if not evt:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -149,12 +160,26 @@ def update_event(
             detail="Forbidden: You cannot modify an event owned by another account."
         )
 
+    if evt_data.capacity is not None:
+        if evt_data.capacity <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Venue capacity must be a positive whole number greater than 0."
+            )
+        if evt_data.capacity > 1000000:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Venue capacity exceeds maximum allowed limit (1,000,000)."
+            )
+        evt.capacity = evt_data.capacity
+        # Proportionately scale limits threshold if not explicitly set
+        if evt_data.limits is None:
+            evt.limits = int(evt_data.capacity * 0.85)
+
     if evt_data.title is not None:
         evt.title = evt_data.title
     if evt_data.venue_name is not None:
         evt.venue_name = evt_data.venue_name
-    if evt_data.capacity is not None:
-        evt.capacity = evt_data.capacity
     if evt_data.staff is not None:
         evt.staff = evt_data.staff
     if evt_data.risk is not None:

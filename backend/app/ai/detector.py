@@ -1,3 +1,4 @@
+import os
 import cv2
 import numpy as np
 import logging
@@ -8,7 +9,34 @@ from typing import Optional, List, Tuple, Any, Dict
 
 logger = logging.getLogger("uvicorn")
 
+def bbox_iou(boxA: list, boxB: list) -> float:
+    """Computes Intersection over Union (IoU) of two bounding boxes [x1, y1, x2, y2]."""
+    xA = max(float(boxA[0]), float(boxB[0]))
+    yA = max(float(boxA[1]), float(boxB[1]))
+    xB = min(float(boxA[2]), float(boxB[2]))
+    yB = min(float(boxA[3]), float(boxB[3]))
+
+    inter_w = max(0.0, xB - xA)
+    inter_h = max(0.0, yB - yA)
+    inter_area = inter_w * inter_h
+
+    areaA = max(0.0, float(boxA[2]) - float(boxA[0])) * max(0.0, float(boxA[3]) - float(boxA[1]))
+    areaB = max(0.0, float(boxB[2]) - float(boxB[0])) * max(0.0, float(boxB[3]) - float(boxB[1]))
+    union_area = areaA + areaB - inter_area
+
+    if union_area <= 0.0:
+        return 0.0
+    return inter_area / union_area
+
+
 class Track:
+    """
+    Temporal track entity maintaining state lifecycle:
+    - tentative: newly detected person awaiting multiple frame confirmation
+    - confirmed: person consistently observed and actively tracked
+    - lost: temporarily missed by detector, smoothly forward-predicted
+    - removed: expired or out of frame
+    """
     def __init__(self, track_id: int, box: list, conf: float, frame_seq: int, timestamp: float):
         self.track_id = track_id
         self.box = [float(x) for x in box]
@@ -17,25 +45,40 @@ class Track:
         self.detection_timestamp = timestamp
         self.last_update_seq = frame_seq
         self.last_update_time = timestamp
+        
+        # Spatial dimensions & smoothed coordinates
         self.detection_cx = (self.box[0] + self.box[2]) / 2.0
         self.detection_cy = (self.box[1] + self.box[3]) / 2.0
+        self.cx = self.detection_cx
+        self.cy = self.detection_cy
+        self.w = max(1.0, float(self.box[2] - self.box[0]))
+        self.h = max(1.0, float(self.box[3] - self.box[1]))
+        
+        # Velocity in pixels/frame with EMA smoothing
         self.vx = 0.0
         self.vy = 0.0
         self.speed_mps = 0.0
         self.speed_updates = 0
         self.has_timestamp_speed = False
+        
+        # Passage boundary crossings
         self.last_crossing_time: Optional[float] = None
         self.last_crossing_dir: Optional[int] = None
         self.last_fwd_crossing_time: Optional[float] = None
         self.last_rev_crossing_time: Optional[float] = None
+        
+        # Lifecycle counters
         self.disappeared = 0
+        self.hits = 1
+        self.misses = 0
+        self.state = "confirmed"  # tentative, confirmed, lost, removed
 
     @property
     def centroid(self):
-        return ((self.box[0] + self.box[2]) / 2.0, (self.box[1] + self.box[3]) / 2.0)
+        return (self.cx, self.cy)
 
 
-MAX_PREDICTION_FRAMES = 6
+MAX_PREDICTION_FRAMES = 15
 
 
 def check_segment_intersection(
@@ -156,9 +199,14 @@ class TemporalPersonTracker:
         # Configurable passage boundary geometry for physical crossing detection (Task 7.6.11B)
         self.boundary_line: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
         self.boundary_direction: str = "forward"  # "forward", "reverse", "both"
-        self.crossing_cooldown_seconds: float = 10.0
         self.crossing_events: List[Dict[str, Any]] = []
         self.first_observation_time: Optional[float] = None
+        # Diagnostic tracking metrics
+        self.active_tracks_count: int = 0
+        self.lost_tracks_count: int = 0
+        self.removed_tracks_count: int = 0
+        self.detection_misses_count: int = 0
+        self.id_switches_count: int = 0
         self.lock = threading.RLock()
 
     def reset(self):
@@ -169,6 +217,12 @@ class TemporalPersonTracker:
             self.seen_ids_window.clear()
             self.crossing_events.clear()
             self.first_observation_time = None
+            self.active_tracks_count = 0
+            self.lost_tracks_count = 0
+            self.removed_tracks_count = 0
+            self.detection_misses_count = 0
+            self.next_object_id = 1
+            self.cumulative_unique_count = 0
             self.last_flow_metrics = {
                 "X_neg": 0.0,
                 "X_pos": 0.0,
@@ -177,6 +231,11 @@ class TemporalPersonTracker:
                 "lambda_out": 0.0,
                 "avg_speed_mps": 0.0
             }
+
+    def set_max_prediction_frames(self, max_frames: int):
+        """Dynamically scales prediction window based on active camera count and inference gap."""
+        with self.lock:
+            self.max_prediction_frames = max(20, min(150, int(max_frames)))
 
     def set_boundary_line(
         self,
@@ -313,7 +372,8 @@ class TemporalPersonTracker:
     def update_detections(self, detections: list, det_seq: int, det_time: float):
         """
         Integrates ground-truth YOLO detections from frame det_seq into active tracks.
-        Sets reference frame sequence to current playback frame to establish strict freshness window.
+        Maintains persistent track IDs, explicit track states (confirmed, lost, removed),
+        and applies smooth temporal updates to prevent bounding-box flickering.
         """
         with self.lock:
             # Record first observation timestamp if valid and not yet recorded (Task 7.6.11B)
@@ -328,59 +388,149 @@ class TemporalPersonTracker:
                 self.first_observation_time = float(det_time)
 
             ref_seq = self.current_seq if self.current_seq > 0 else det_seq
+            lag_frames = max(0, min(45, ref_seq - det_seq))
+
+            # If no active tracks, initialize detections directly
             if not self.tracks:
                 for b in detections:
                     tid = self.next_object_id
                     self.next_object_id += 1
                     self.cumulative_unique_count += 1
                     self.seen_ids_window[tid] = det_time
-                    self.tracks[tid] = Track(tid, b[:4], b[4], ref_seq, det_time)
+                    new_track = Track(tid, b[:4], b[4], det_seq, det_time)
+                    new_track.last_update_seq = ref_seq
+                    self.tracks[tid] = new_track
+                self.active_tracks_count = len(self.tracks)
+                return
+
+            # If no detections in this frame, mark tracks as temporarily lost (DO NOT delete immediately)
+            if not detections:
+                for tid, track in list(self.tracks.items()):
+                    track.misses += 1
+                    track.disappeared += 1
+                    track.state = "lost"
+                    self.detection_misses_count += 1
+                    age = max(0, ref_seq - track.detection_frame_seq)
+                    if track.misses > self.max_prediction_frames or age > self.max_prediction_frames:
+                        track.state = "removed"
+                        self.removed_tracks_count += 1
+                        del self.tracks[tid]
+                self.active_tracks_count = sum(1 for t in self.tracks.values() if t.state == "confirmed")
+                self.lost_tracks_count = sum(1 for t in self.tracks.values() if t.state == "lost")
                 return
 
             track_ids = list(self.tracks.keys())
-            t_cents = [self.tracks[tid].centroid for tid in track_ids]
-            d_cents = [((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0) for b in detections]
+            num_tracks = len(track_ids)
+            num_dets = len(detections)
+            
+            # Predict each track's position at the detection sequence det_seq
+            pred_boxes = []
+            pred_cents = []
+            for tid in track_ids:
+                t = self.tracks[tid]
+                dt_from_det = det_seq - t.detection_frame_seq
+                # Kinematic prediction at det_seq with velocity decay for multi-frame intervals
+                dt_clamped = max(-25, min(45, dt_from_det))
+                decay = 0.96 ** min(30, abs(dt_clamped))
+                p_cx = t.detection_cx + t.vx * dt_clamped * decay
+                p_cy = t.detection_cy + t.vy * dt_clamped * decay
+                pred_cents.append((p_cx, p_cy))
+                pred_boxes.append([p_cx - t.w / 2.0, p_cy - t.h / 2.0, p_cx + t.w / 2.0, p_cy + t.h / 2.0])
 
-            if not d_cents:
-                self.tracks.clear()
-                return
+            d_cents = [((float(b[0]) + float(b[2])) / 2.0, (float(b[1]) + float(b[3])) / 2.0) for b in detections]
 
-            D = np.zeros((len(t_cents), len(d_cents)), dtype=float)
-            for i, tc in enumerate(t_cents):
-                for j, dc in enumerate(d_cents):
-                    D[i, j] = math.hypot(tc[0] - dc[0], tc[1] - dc[1])
+            used_tracks = set()
+            used_dets = set()
+            matches = []
 
-            rows = D.min(axis=1).argsort()
-            cols = D.argmin(axis=1)[rows]
-
-            used_rows = set()
-            used_cols = set()
-
-            for r, c in zip(rows, cols):
-                if r in used_rows or c in used_cols:
+            # =========================================================================
+            # STAGE 1: High-Confidence Spatial IoU Overlap Matching (IoU >= 0.18)
+            # Associates true physical bodies directly, completely preventing detection theft
+            # =========================================================================
+            iou_candidates = []
+            for i in range(num_tracks):
+                for j in range(num_dets):
+                    iou = bbox_iou(pred_boxes[i], detections[j][:4])
+                    if iou >= 0.18:
+                        iou_candidates.append((iou, i, j))
+            
+            iou_candidates.sort(key=lambda x: x[0], reverse=True)
+            for iou, r, c in iou_candidates:
+                if r in used_tracks or c in used_dets:
                     continue
-                if D[r, c] > self.max_distance:
-                    continue
+                used_tracks.add(r)
+                used_dets.add(c)
+                matches.append((r, c))
 
+            # =========================================================================
+            # STAGE 2: Adaptive Gated Proximity Matching (Fallback for rapid motion)
+            # Dynamically scales gate by elapsed time between detections
+            # =========================================================================
+            prox_candidates = []
+            for i in range(num_tracks):
+                if i in used_tracks:
+                    continue
+                t = self.tracks[track_ids[i]]
+                elapsed_sec = 0.04
+                if det_time is not None and getattr(t, "detection_timestamp", None) is not None:
+                    try:
+                        dt = float(det_time) - float(t.detection_timestamp)
+                        if dt > 0:
+                            elapsed_sec = dt
+                    except Exception:
+                        pass
+                elif det_seq is not None and getattr(t, "detection_frame_seq", None) is not None:
+                    elapsed_sec = max(1, det_seq - t.detection_frame_seq) / max(1.0, float(self.fps))
+
+                # Adaptive gate: scales with elapsed time and bounding box dimensions
+                max_gate = max(60.0, min(180.0, 140.0 * elapsed_sec + 0.6 * max(t.w, t.h)))
+                for j in range(num_dets):
+                    if j in used_dets:
+                        continue
+                    dist = math.hypot(pred_cents[i][0] - d_cents[j][0], pred_cents[i][1] - d_cents[j][1])
+                    if dist <= max_gate:
+                        det = detections[j]
+                        det_w = max(1.0, float(det[2]) - float(det[0]))
+                        det_h = max(1.0, float(det[3]) - float(det[1]))
+                        size_ratio = (det_w * det_h) / max(1.0, t.w * t.h)
+                        if 0.35 <= size_ratio <= 2.8:
+                            cost = (dist / max_gate) + 0.3 * abs(1.0 - size_ratio)
+                            prox_candidates.append((cost, i, j))
+
+            prox_candidates.sort(key=lambda x: x[0])
+            for cost, r, c in prox_candidates:
+                if r in used_tracks or c in used_dets:
+                    continue
+                used_tracks.add(r)
+                used_dets.add(c)
+                matches.append((r, c))
+
+            # Process matched tracks
+            for r, c in matches:
                 tid = track_ids[r]
                 track = self.tracks[tid]
                 det = detections[c]
+                det_cx = d_cents[c][0]
+                det_cy = d_cents[c][1]
+                det_w = max(1.0, float(det[2]) - float(det[0]))
+                det_h = max(1.0, float(det[3]) - float(det[1]))
 
-                # Update velocity based on displacement between detections
-                dt_seq = max(1, det_seq - track.last_update_seq)
-                curr_cx = (det[0] + det[2]) / 2.0
-                curr_cy = (det[1] + det[3]) / 2.0
-                dx = curr_cx - track.detection_cx
-                dy = curr_cy - track.detection_cy
+                dt_seq = max(1, det_seq - track.detection_frame_seq)
+                dx = det_cx - track.detection_cx
+                dy = det_cy - track.detection_cy
                 disp_px = math.hypot(dx, dy)
 
-                # Directional per-frame velocity for flow vectors and box prediction
-                inst_vx = max(-25.0, min(25.0, dx / dt_seq))
-                inst_vy = max(-25.0, min(25.0, dy / dt_seq))
-                track.vx = 0.6 * track.vx + 0.4 * inst_vx
-                track.vy = 0.6 * track.vy + 0.4 * inst_vy
+                # Directional velocity for flow vectors and prediction (clamped to realistic speeds)
+                inst_vx = max(-20.0, min(20.0, dx / dt_seq))
+                inst_vy = max(-20.0, min(20.0, dy / dt_seq))
+                if getattr(track, "speed_updates", 0) == 0:
+                    track.vx = inst_vx
+                    track.vy = inst_vy
+                else:
+                    track.vx = 0.60 * track.vx + 0.40 * inst_vx
+                    track.vy = 0.60 * track.vy + 0.40 * inst_vy
 
-                # Calibrated physical speed in meters/second using elapsed time when available
+                # Calibrated physical speed in meters/second
                 prev_time = track.detection_timestamp
                 is_curr_valid = (
                     det_time is not None
@@ -399,36 +549,31 @@ class TemporalPersonTracker:
 
                 if is_curr_valid and is_prev_valid:
                     elapsed_sec = float(det_time) - float(prev_time)
-                    # Safe bounds: 1ms to 10s to avoid division-by-zero or stale gap explosions
                     if 0.001 <= elapsed_sec <= 10.0:
                         inst_speed = (disp_px * self.meters_per_pixel) / elapsed_sec
                         track.has_timestamp_speed = True
                     else:
-                        # Fallback for duplicate, negative, or stale time intervals
                         effective_elapsed = float(dt_seq) / max(1.0, float(self.fps))
                         inst_speed = (disp_px * self.meters_per_pixel) / effective_elapsed
                         track.has_timestamp_speed = False
                 else:
-                    # Fallback when timestamps are missing or invalid
                     effective_elapsed = float(dt_seq) / max(1.0, float(self.fps))
                     inst_speed = (disp_px * self.meters_per_pixel) / effective_elapsed
                     track.has_timestamp_speed = False
 
-                # Guard against implausibly large speed (cap at 30.0 m/s)
                 inst_speed = max(0.0, min(30.0, inst_speed))
-
                 if getattr(track, "speed_updates", 0) == 0:
                     track.speed_mps = round(inst_speed, 2)
                     track.speed_updates = 1
                 else:
-                    track.speed_mps = round(0.6 * track.speed_mps + 0.4 * inst_speed, 2)
+                    track.speed_mps = round(0.60 * track.speed_mps + 0.40 * inst_speed, 2)
                     track.speed_updates += 1
 
-                # Check passage boundary crossing if boundary is configured (Task 7.6.11B)
+                # Check passage boundary crossing if boundary is configured
                 if self.boundary_line is not None and is_curr_valid:
                     p1, p2 = self.boundary_line
                     prev_pt = (track.detection_cx, track.detection_cy)
-                    curr_pt = (curr_cx, curr_cy)
+                    curr_pt = (det_cx, det_cy)
                     crossed, dir_sign = check_segment_intersection(p1, p2, prev_pt, curr_pt)
                     if crossed:
                         dir_match = (
@@ -448,114 +593,132 @@ class TemporalPersonTracker:
                                 track.last_crossing_time = float(det_time)
                                 track.last_crossing_dir = dir_sign
 
-                track.detection_cx = curr_cx
-                track.detection_cy = curr_cy
+                track.detection_cx = det_cx
+                track.detection_cy = det_cy
+                track.detection_frame_seq = det_seq
+                track.detection_timestamp = det_time
 
-                # Forward-project box to current playback frame using estimated velocity
-                lag = max(0, ref_seq - det_seq)
-                p_dx = max(-40.0, min(40.0, lag * track.vx))
-                p_dy = max(-40.0, min(40.0, lag * track.vy))
+                # Project confirmed detection forward to current playback sequence
+                projected_cx = det_cx + track.vx * lag_frames
+                projected_cy = det_cy + track.vy * lag_frames
+
+                # Smooth spatial state update (adaptive blending without jumping)
+                alpha = 0.85 if track.state == "lost" else (0.80 if lag_frames > 5 else 0.55)
+                track.cx = (1.0 - alpha) * track.cx + alpha * projected_cx
+                track.cy = (1.0 - alpha) * track.cy + alpha * projected_cy
+                track.w = 0.60 * track.w + 0.40 * det_w
+                track.h = 0.60 * track.h + 0.40 * det_h
                 track.box = [
-                    float(det[0]) + p_dx,
-                    float(det[1]) + p_dy,
-                    float(det[2]) + p_dx,
-                    float(det[3]) + p_dy
+                    track.cx - track.w / 2.0,
+                    track.cy - track.h / 2.0,
+                    track.cx + track.w / 2.0,
+                    track.cy + track.h / 2.0
                 ]
 
                 track.conf = float(det[4])
-                track.detection_frame_seq = ref_seq
-                track.detection_timestamp = det_time
                 track.last_update_seq = ref_seq
+                track.last_update_time = det_time
+                track.hits += 1
+                track.misses = 0
                 track.disappeared = 0
+                track.state = "confirmed"
 
-                used_rows.add(r)
-                used_cols.add(c)
-
-            # Unmatched existing tracks are dropped immediately to keep results fresh
-            for r in set(range(len(t_cents))).difference(used_rows):
+            # Unmatched existing tracks: transition to "lost" state
+            for r in set(range(num_tracks)).difference(used_tracks):
                 tid = track_ids[r]
-                del self.tracks[tid]
+                track = self.tracks[tid]
+                track.misses += 1
+                track.disappeared += 1
+                track.state = "lost"
+                self.detection_misses_count += 1
+                age = max(0, ref_seq - track.detection_frame_seq)
+                if track.misses > self.max_prediction_frames or age > self.max_prediction_frames:
+                    track.state = "removed"
+                    self.removed_tracks_count += 1
+                    del self.tracks[tid]
 
-            # Unmatched new detections
-            for c in set(range(len(d_cents))).difference(used_cols):
+            # Unmatched new detections: register new confirmed tracks
+            for c in set(range(num_dets)).difference(used_dets):
                 det = detections[c]
                 tid = self.next_object_id
                 self.next_object_id += 1
                 self.cumulative_unique_count += 1
                 self.seen_ids_window[tid] = det_time
-                self.tracks[tid] = Track(tid, det[:4], det[4], ref_seq, det_time)
+                new_track = Track(tid, det[:4], det[4], det_seq, det_time)
+                new_track.last_update_seq = ref_seq
+                self.tracks[tid] = new_track
+
+            self.active_tracks_count = sum(1 for t in self.tracks.values() if t.state == "confirmed")
+            self.lost_tracks_count = sum(1 for t in self.tracks.values() if t.state == "lost")
 
     def track_frame(self, frame: np.ndarray, curr_seq: int, curr_time: float) -> list:
         """
-        Updates track positions on current video frame using optical flow and velocity estimation.
+        Updates and predicts track positions on the current video frame using kinematic motion estimation.
+        Decoupled from YOLO inference to preserve smooth 25-30 FPS video playback without optical flow CPU overhead.
         Returns list of active display boxes: [x1, y1, x2, y2, conf, track_id, det_seq, age_frames]
-        Strictly enforces max_prediction_frames (6 frames). Drops stale boxes immediately.
+        Strictly enforces max_prediction_frames. Drops stale boxes immediately.
         """
         with self.lock:
             self.current_seq = curr_seq
             if not self.tracks:
-                if frame is not None and frame.size > 0:
-                    self.prev_gray = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (640, 360))
                 return []
 
-            curr_gray = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (640, 360))
-            scale_x = 640.0 / frame.shape[1]
-            scale_y = 360.0 / frame.shape[0]
+            h, w = frame.shape[:2] if (frame is not None and isinstance(frame, np.ndarray) and len(frame.shape) >= 2) else (360, 640)
 
-            track_items = list(self.tracks.items())
-
-            if self.prev_gray is not None and track_items:
-                pts = np.array([[[t.centroid[0] * scale_x, t.centroid[1] * scale_y]] for _, t in track_items], dtype=np.float32)
-                new_pts, status, _ = cv2.calcOpticalFlowPyrLK(self.prev_gray, curr_gray, pts, None, winSize=(15, 15), maxLevel=2)
-
-                for idx, (tid, track) in enumerate(track_items):
-                    if status[idx][0] == 1:
-                        dx = (new_pts[idx][0][0] - pts[idx][0][0]) / scale_x
-                        dy = (new_pts[idx][0][1] - pts[idx][0][1]) / scale_y
-                        if abs(dx) < 30 and abs(dy) < 30:
-                            track.box[0] += dx
-                            track.box[1] += dy
-                            track.box[2] += dx
-                            track.box[3] += dy
-                            track.vx = 0.7 * track.vx + 0.3 * dx
-                            track.vy = 0.7 * track.vy + 0.3 * dy
-                        else:
-                            track.box[0] += track.vx
-                            track.box[1] += track.vy
-                            track.box[2] += track.vx
-                            track.box[3] += track.vy
-                    else:
-                        track.box[0] += track.vx
-                        track.box[1] += track.vy
-                        track.box[2] += track.vx
-                        track.box[3] += track.vy
-                    track.last_update_seq = curr_seq
-
-            self.prev_gray = curr_gray
-
-            # Return only temporally valid tracks strictly within max_prediction_frames
             active_boxes = []
             for tid, track in list(self.tracks.items()):
                 age = max(0, curr_seq - track.detection_frame_seq)
-                if age <= self.max_prediction_frames:
-                    x1 = max(0, min(frame.shape[1] - 1, int(track.box[0])))
-                    y1 = max(0, min(frame.shape[0] - 1, int(track.box[1])))
-                    x2 = max(0, min(frame.shape[1] - 1, int(track.box[2])))
-                    y2 = max(0, min(frame.shape[0] - 1, int(track.box[3])))
+                
+                # Predict motion forward on current playback frame
+                dt = curr_seq - track.last_update_seq
+                if dt > 0:
+                    damping = 0.94 if age > 5 else 0.98
+                    track.vx *= damping
+                    track.vy *= damping
+                    track.cx += track.vx * dt
+                    track.cy += track.vy * dt
+
+                    # Adaptive drift clamp: allows natural walking motion without premature stalling
+                    drift_x = track.cx - track.detection_cx
+                    drift_y = track.cy - track.detection_cy
+                    drift_dist = math.hypot(drift_x, drift_y)
+                    max_allowed_drift = max(60.0, min(250.0, (1.2 * max(track.w, track.h)) + 6.0 * age))
+                    if drift_dist > max_allowed_drift:
+                        scale = max_allowed_drift / drift_dist
+                        track.cx = track.detection_cx + drift_x * scale
+                        track.cy = track.detection_cy + drift_y * scale
+
+                    track.box = [
+                        track.cx - track.w / 2.0,
+                        track.cy - track.h / 2.0,
+                        track.cx + track.w / 2.0,
+                        track.cy + track.h / 2.0
+                    ]
+                    track.last_update_seq = curr_seq
+                    track.last_update_time = curr_time
+
+                # Display active tracks within freshness window
+                if age <= self.max_prediction_frames and track.state != "removed":
+                    x1 = max(0, min(w - 1, int(track.box[0])))
+                    y1 = max(0, min(h - 1, int(track.box[1])))
+                    x2 = max(0, min(w - 1, int(track.box[2])))
+                    y2 = max(0, min(h - 1, int(track.box[3])))
                     if x2 > x1 and y2 > y1:
                         active_boxes.append([
                             x1, y1, x2, y2,
                             round(track.conf, 2),
                             track.track_id,
                             track.detection_frame_seq,
-                            age
+                            age,
+                            track.state
                         ])
                 else:
-                    # Do not display stale prediction boxes on screen
                     track.disappeared += 1
-                    if track.disappeared > 12:
+                    if track.disappeared > max(25, self.max_prediction_frames):
                         del self.tracks[tid]
 
+            self.active_tracks_count = sum(1 for t in self.tracks.values() if t.state == "confirmed")
+            self.lost_tracks_count = sum(1 for t in self.tracks.values() if t.state == "lost")
             return active_boxes
 
     def get_unique_window_count(self, window_seconds: float = 30.0, current_time: Optional[float] = None) -> int:
@@ -650,13 +813,33 @@ class TemporalPersonTracker:
 SimpleCentroidTracker = TemporalPersonTracker
 
 
+def _find_model_weights(model_name: str) -> str:
+    """Finds YOLO weights file across standard relative and absolute paths."""
+    if os.path.isabs(model_name) and os.path.exists(model_name):
+        return model_name
+    if os.path.exists(model_name):
+        return os.path.abspath(model_name)
+    # Search backend/ directory
+    backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    candidate = os.path.join(backend_dir, model_name)
+    if os.path.exists(candidate):
+        return candidate
+    # Search root workspace directory
+    parent_dir = os.path.dirname(backend_dir)
+    candidate_parent = os.path.join(parent_dir, model_name)
+    if os.path.exists(candidate_parent):
+        return candidate_parent
+    return model_name
+
+
 class PersonDetector:
     def __init__(self, model_name: str = "yolov8n.pt"):
         self.model_name = model_name
         self.model = None
         self.conf_threshold = 0.20
         self._lock = threading.RLock()
-        self.tracker = TemporalPersonTracker()
+        self.tracker = TemporalPersonTracker(max_prediction_frames=15)
+        self.last_error: Optional[str] = None
         self._init_model()
 
     def set_confidence_threshold(self, conf: float):
@@ -665,20 +848,25 @@ class PersonDetector:
     def _init_model(self):
         try:
             import torch
-            torch.set_num_threads(2)
+            optimal_threads = max(2, min(8, os.cpu_count() or 4))
+            torch.set_num_threads(optimal_threads)
             from ultralytics import YOLO
-            logger.info("Initializing Ultralytics YOLO model: %s", self.model_name)
-            self.model = YOLO(self.model_name)
+            resolved_path = _find_model_weights(self.model_name)
+            logger.info("Initializing Ultralytics YOLO model: %s (resolved: %s)", self.model_name, resolved_path)
+            self.model = YOLO(resolved_path)
             # Warm up model to pre-allocate inference tensors and eliminate initial latency
             dummy_frame = np.zeros((480, 480, 3), dtype=np.uint8)
             self.model.predict(dummy_frame, conf=0.20, classes=[0], imgsz=480, verbose=False)
+            self.last_error = None
             logger.info("Ultralytics YOLO model warmed up successfully.")
         except Exception as e:
-            logger.warning("Could not initialize Ultralytics YOLO (%s). Using OpenCV fallback background subtraction detector.", e)
+            self.last_error = str(e)
+            logger.error("Could not initialize Ultralytics YOLO: %s", e, exc_info=True)
             self.model = None
 
     def get_runtime_engine_info(self) -> dict:
         torch_version = ""
+        cuda_avail = False
         try:
             import torch
             cuda_avail = torch.cuda.is_available()
@@ -701,19 +889,93 @@ class PersonDetector:
             }
         else:
             return {
-                "engine": "OpenCV Contour Detection",
-                "backend": "OpenCV",
-                "inferenceEngine": "OpenCV Background Subtraction (CPU)",
+                "engine": "YOLO Unavailable",
+                "backend": "None",
+                "inferenceEngine": "None",
                 "device": "CPU",
                 "hardware_accelerated": False,
                 "isCuda": False,
                 "is_cuda": False,
-                "is_fallback": True,
-                "status": "FALLBACK",
-                "message": "OpenCV fallback active on CPU"
+                "is_fallback": False,
+                "status": "ERROR",
+                "message": f"YOLO model unavailable: {self.last_error or 'Weights missing or load failed'}"
             }
 
-    def detect_frame(self, frame: np.ndarray, conf_threshold: float = 0.20, tracker: Optional[Any] = None, imgsz: int = 832) -> Tuple[List, int, float]:
+    def detect_batch(self, frames: List[np.ndarray], conf_threshold: float = 0.20, imgsz: int = 480) -> Tuple[List[List], List[int], float]:
+        """
+        Runs batched YOLO person detection across multiple image frames.
+        Returns:
+            all_boxes: List of box lists, one per input frame
+            all_counts: List of detection counts, one per input frame
+            infer_duration_ms: float (measured via monotonic clock)
+        """
+        if not frames:
+            return [], [], 0.0
+
+        valid_frames = []
+        for f in frames:
+            if f is not None and isinstance(f, np.ndarray) and f.size > 0 and len(f.shape) == 3:
+                valid_frames.append(f)
+            else:
+                valid_frames.append(None)
+
+        all_boxes: List[List] = [[] for _ in range(len(frames))]
+        all_counts: List[int] = [0 for _ in range(len(frames))]
+        infer_ms = 0.0
+
+        if self.model is not None and any(f is not None for f in valid_frames):
+            with self._lock:
+                infer_t0 = time.perf_counter()
+                try:
+                    # Pass either single frame or list of frames to Ultralytics YOLO
+                    run_inputs = [f if f is not None else np.zeros((480, 480, 3), dtype=np.uint8) for f in valid_frames]
+                    if len(run_inputs) == 1:
+                        results = self.model.predict(
+                            run_inputs[0],
+                            conf=conf_threshold,
+                            classes=[0],
+                            imgsz=imgsz,
+                            iou=0.70,
+                            verbose=False
+                        )
+                    else:
+                        results = self.model.predict(
+                            run_inputs,
+                            conf=conf_threshold,
+                            classes=[0],
+                            imgsz=imgsz,
+                            iou=0.70,
+                            verbose=False
+                        )
+
+                    for i, r in enumerate(results):
+                        orig_frame = valid_frames[i]
+                        if orig_frame is None:
+                            continue
+                        h, w = orig_frame.shape[:2]
+                        frame_boxes = []
+                        for box in r.boxes:
+                            coords = box.xyxy[0].cpu().numpy().astype(int)
+                            x1 = max(0, min(w - 1, int(coords[0])))
+                            y1 = max(0, min(h - 1, int(coords[1])))
+                            x2 = max(0, min(w - 1, int(coords[2])))
+                            y2 = max(0, min(h - 1, int(coords[3])))
+                            if x2 > x1 and y2 > y1:
+                                conf = float(box.conf[0].cpu().numpy())
+                                frame_boxes.append([x1, y1, x2, y2, round(conf, 2), None])
+                        all_boxes[i] = frame_boxes
+                        all_counts[i] = len(frame_boxes)
+                    self.last_error = None
+                except Exception as ex:
+                    logger.error("YOLO batched inference error (%s). Reporting real diagnostic state without fake detections.", ex)
+                    self.last_error = str(ex)
+                    all_boxes = [[] for _ in range(len(frames))]
+                    all_counts = [0 for _ in range(len(frames))]
+                infer_ms = (time.perf_counter() - infer_t0) * 1000.0
+
+        return all_boxes, all_counts, infer_ms
+
+    def detect_frame(self, frame: np.ndarray, conf_threshold: float = 0.20, tracker: Optional[Any] = None, imgsz: int = 480) -> Tuple[List, int, float]:
         """
         Runs YOLO person detection (COCO class 0).
         Returns:
@@ -723,40 +985,8 @@ class PersonDetector:
         """
         if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0 or len(frame.shape) != 3:
             return [], 0, 0.0
-
-        boxes = []
-        raw_count = 0
-
-        if self.model is not None:
-            with self._lock:
-                infer_t0 = time.perf_counter()
-                try:
-                    results = self.model.predict(
-                        frame,
-                        conf=conf_threshold,
-                        classes=[0],
-                        imgsz=imgsz,
-                        iou=0.70,
-                        verbose=False
-                    )
-                    for r in results:
-                        for box in r.boxes:
-                            x1, y1, x2, y2 = box.xyxy[0].cpu().numpy().astype(int)
-                            conf = float(box.conf[0].cpu().numpy())
-                            boxes.append([int(x1), int(y1), int(x2), int(y2), round(conf, 2), None])
-                    raw_count = len(boxes)
-                except Exception as ex:
-                    logger.error("YOLO inference error (%s). Falling back to OpenCV contour detection.", ex)
-                    boxes = self._opencv_fallback_detect(frame)
-                    raw_count = len(boxes)
-                infer_ms = (time.perf_counter() - infer_t0) * 1000.0
-        else:
-            infer_t0 = time.perf_counter()
-            boxes = self._opencv_fallback_detect(frame)
-            raw_count = len(boxes)
-            infer_ms = (time.perf_counter() - infer_t0) * 1000.0
-
-        return boxes, raw_count, infer_ms
+        all_boxes, all_counts, infer_ms = self.detect_batch([frame], conf_threshold=conf_threshold, imgsz=imgsz)
+        return all_boxes[0], all_counts[0], infer_ms
 
     def draw_annotations(self, frame: np.ndarray, boxes: list, person_count: int) -> np.ndarray:
         """
@@ -767,29 +997,54 @@ class PersonDetector:
             return frame
 
         annotated_frame = frame.copy()
+        h, w = annotated_frame.shape[:2]
 
         for idx, b in enumerate(boxes):
-            x1, y1, x2, y2 = int(b[0]), int(b[1]), int(b[2]), int(b[3])
+            x1 = max(0, min(w - 1, int(b[0])))
+            y1 = max(0, min(h - 1, int(b[1])))
+            x2 = max(0, min(w - 1, int(b[2])))
+            y2 = max(0, min(h - 1, int(b[3])))
+            if x2 <= x1 or y2 <= y1:
+                continue
+
             conf = float(b[4]) if len(b) > 4 else 0.85
             track_id = b[5] if len(b) > 5 and b[5] is not None else (idx + 1)
-            label = f"Person #{track_id} ({conf:.2f})"
+            is_lost = len(b) > 8 and b[8] == "lost"
 
-            # Draw neon cyan bounding box
-            cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), (0, 255, 200), 2)
+            if is_lost:
+                label = f"Person #{track_id} [TRACK]"
+                box_color = (0, 215, 255)      # Amber/Gold for smooth temporal prediction during brief YOLO miss
+                corner_color = (0, 165, 255)   # Deep amber HUD accents
+                text_color = (0, 215, 255)
+            else:
+                label = f"Person #{track_id} ({conf:.2f})"
+                box_color = (0, 255, 200)      # High-visibility neon cyan for confirmed detections
+                corner_color = (0, 255, 255)   # Surveillance yellow HUD accents
+                text_color = (0, 255, 200)
+
+            # High-visibility bounding box with anti-aliasing
+            cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), box_color, 2, lineType=cv2.LINE_AA)
+
+            # Corner accents for surveillance HUD aesthetic
+            corner_len = max(6, min(16, (x2 - x1) // 4, (y2 - y1) // 4))
+            cv2.line(annotated_frame, (x1, y1), (x1 + corner_len, y1), corner_color, 2, lineType=cv2.LINE_AA)
+            cv2.line(annotated_frame, (x1, y1), (x1, y1 + corner_len), corner_color, 2, lineType=cv2.LINE_AA)
+            cv2.line(annotated_frame, (x2, y2), (x2 - corner_len, y2), corner_color, 2, lineType=cv2.LINE_AA)
+            cv2.line(annotated_frame, (x2, y2), (x2, y2 - corner_len), corner_color, 2, lineType=cv2.LINE_AA)
 
             # Draw label background & text
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
             cv2.rectangle(annotated_frame, (x1, max(0, y1 - th - 6)), (x1 + tw + 4, max(th + 6, y1)), (15, 23, 42), -1)
             cv2.putText(annotated_frame, label, (x1 + 2, max(th + 2, y1 - 3)), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 200), 1)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, text_color, 1, lineType=cv2.LINE_AA)
 
         # Draw count header overlay on frame
         cv2.putText(annotated_frame, f"AI COUNT: {person_count} PERSONS", (20, 35), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 0) if person_count < 100 else (0, 0, 255), 2)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 0) if person_count < 100 else (0, 0, 255), 2, lineType=cv2.LINE_AA)
 
         return annotated_frame
 
-    def process_frame(self, frame: np.ndarray, conf_threshold: float = 0.20, tracker: Optional[Any] = None, draw_boxes: bool = True, imgsz: int = 832):
+    def process_frame(self, frame: np.ndarray, conf_threshold: float = 0.20, tracker: Optional[Any] = None, draw_boxes: bool = True, imgsz: int = 480):
         """
         Process a single image frame (numpy BGR array).
         Returns:
@@ -807,20 +1062,6 @@ class PersonDetector:
 
         return boxes, person_count, annotated_frame
 
-    def _opencv_fallback_detect(self, frame: np.ndarray):
-        """OpenCV contour-based fallback detection for environments without PyTorch GPU."""
-        boxes = []
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (15, 15), 0)
-        _, thresh = cv2.threshold(blurred, 60, 255, cv2.THRESH_BINARY)
-        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        
-        for cnt in contours:
-            area = cv2.contourArea(cnt)
-            if 400 < area < 15000:
-                x, y, w, h = cv2.boundingRect(cnt)
-                boxes.append([x, y, x + w, y + h, 0.85, None])
-
-        return boxes
 
 detector = PersonDetector()
+

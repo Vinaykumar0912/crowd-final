@@ -243,17 +243,43 @@ class ReservationReconcileRequest(BaseModel):
     reconciliation_notes: str
     resolution_action: Literal["halted", "redirected", "dispersed"] = "halted"
 
-# Security Staff & Instruction Schemas
-class SecurityStaffResponse(BaseModel):
+# Security Staff & Personnel Directory Schemas
+class SecurityStaffBase(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255, description="Full name of the personnel")
+    phone: str = Field(..., min_length=7, max_length=50, description="Mobile number including country code")
+    role: str = Field(default="Security Guard", description="Security Guard, Event Coordinator, Team Leader, Medical Contact")
+    event_id: Optional[str] = Field(default=None, description="Assigned event ID")
+    zone: str = Field(default="Main Gate", description="Assigned venue zone, gate, corridor, or sector")
+    organization: Optional[str] = Field(default=None, description="Team or organization")
+    duty_status: str = Field(default="On Duty", description="On Duty, Off Duty, or Unavailable")
+    notes: Optional[str] = Field(default=None, description="Responsibilities and notes")
+
+class SecurityStaffCreate(SecurityStaffBase):
+    pass
+
+class SecurityStaffUpdate(BaseModel):
+    name: Optional[str] = None
+    phone: Optional[str] = None
+    role: Optional[str] = None
+    event_id: Optional[str] = None
+    zone: Optional[str] = None
+    organization: Optional[str] = None
+    duty_status: Optional[str] = None
+    is_online: Optional[bool] = None
+    mobile_status: Optional[str] = None
+    battery: Optional[int] = None
+    status: Optional[str] = None
+    notes: Optional[str] = None
+    is_active: Optional[bool] = None
+
+class SecurityStaffResponse(SecurityStaffBase):
     id: str
-    name: str
-    zone: str
-    is_online: bool
-    mobile_status: str
-    battery: int
-    phone: str
+    is_online: bool = True
+    mobile_status: str = "connected"
+    battery: int = 100
     avatar: Optional[str] = None
-    status: str
+    status: str = "idle"
+    is_active: bool = True
 
     class Config:
         from_attributes = True
@@ -263,12 +289,63 @@ class InstructionLogCreate(BaseModel):
     type: Optional[str] = "individual"
     priority: Optional[str] = "normal"
     text: str
+    event_id: Optional[str] = None
+    zone: Optional[str] = None
+    recipient_id: Optional[str] = None
+    recipient_role: Optional[str] = None
+    camera_id: Optional[str] = None
+    client_mutation_id: Optional[str] = None
 
 class InstructionLogResponse(InstructionLogCreate):
     id: str
     timestamp: str
     delivery_status: str
     read_status: str
+    status: Optional[str] = "Internally Sent"
+    officer_name: Optional[str] = None
+    channel: Optional[str] = "internal"
+    acknowledged_at: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+# Ground Coordination Guidance Message Schemas
+class CoordinationMessageCreate(BaseModel):
+    recipient_id: Optional[str] = None
+    recipient: str = Field(..., min_length=1, description="Recipient name or broadcast group")
+    recipient_role: Optional[str] = None
+    event_id: str = Field(..., description="Target event ID for strict event isolation")
+    zone: str = Field(..., min_length=1, description="Venue zone, gate, or corridor")
+    camera_id: Optional[str] = None
+    priority: Literal["normal", "high", "critical"] = "normal"
+    text: str = Field(..., min_length=2, description="Operational guidance message")
+    status: Optional[str] = "Internally Sent"
+    channel: Optional[str] = "internal"
+    client_mutation_id: Optional[str] = Field(None, description="Idempotency key for duplicate prevention")
+
+class CoordinationStatusUpdate(BaseModel):
+    status: Literal["Draft", "Queued", "Internally Sent", "Acknowledged", "Failed"]
+
+class CoordinationMessageResponse(BaseModel):
+    id: str
+    event_id: Optional[str] = None
+    timestamp: str
+    recipient: str
+    recipient_id: Optional[str] = None
+    recipient_role: Optional[str] = None
+    zone: Optional[str] = None
+    camera_id: Optional[str] = None
+    officer_name: Optional[str] = None
+    officer_id: Optional[int] = None
+    type: str = "individual"
+    priority: str = "normal"
+    text: str
+    status: str = "Internally Sent"
+    delivery_status: str = "DELIVERED"
+    read_status: str = "READ"
+    channel: str = "internal"
+    client_mutation_id: Optional[str] = None
+    acknowledged_at: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -371,6 +448,11 @@ class UserRegister(BaseModel):
     password: str
     confirm_password: Optional[str] = None
     role: Optional[str] = None
+
+class UserProfileUpdate(BaseModel):
+    name: Optional[str] = None
+    current_password: Optional[str] = None
+    new_password: Optional[str] = None
 
 class UserResponse(BaseModel):
     id: int
